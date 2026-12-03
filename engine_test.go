@@ -1,6 +1,8 @@
 package themes
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"html/template"
 	"net/http"
@@ -241,5 +243,74 @@ func TestEngineRenderAndFallback(t *testing.T) {
 	}
 	if !strings.Contains(recPrev.Body.String(), "Draft Landing Ring") {
 		t.Fatalf("expected draft landing in preview, got: %s", recPrev.Body.String())
+	}
+}
+
+func TestBuildMasterPromptAndSchema(t *testing.T) {
+	c := testContract()
+	raw, err := ContractSchemaJSON(c)
+	if err != nil {
+		t.Fatalf("ContractSchemaJSON: %v", err)
+	}
+	if !strings.Contains(string(raw), `"pdp"`) || !strings.Contains(string(raw), `"Name"`) {
+		t.Fatalf("unexpected schema JSON: %s", raw)
+	}
+
+	prompt := BuildMasterPrompt(c, PromptOptions{
+		Vibe:      "Warm Boutique Dessert",
+		SlotNames: []string{"pdp"},
+		Brand: BrandContext{
+			BrandName:    "Ceylon Sweets",
+			PrimaryColor: "#7c2d12",
+			AccentColor:  "#d97706",
+			Currency:     "LKR",
+		},
+	})
+	for _, want := range []string{"Warm Boutique Dessert", "Ceylon Sweets", "pdp.html", "`.Name`", `id="pdp-img"`} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("prompt missing %q", want)
+		}
+	}
+	if strings.Contains(prompt, "landing.html") {
+		t.Fatalf("expected only pdp slot in prompt, got landing.html too")
+	}
+}
+
+func TestImportExportZip(t *testing.T) {
+	st := newMemStore()
+	ctx := context.Background()
+	th, _ := st.CreateTheme(ctx, Theme{Name: "ZipTheme", DraftVersion: 1, Visibility: VisibilityPublic})
+	eng := NewEngine(Config{Contract: testContract(), Store: st})
+
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	w1, _ := zw.Create("templates/landing.html")
+	_, _ = w1.Write([]byte(`<h1>Zip Landing {{.Name}}</h1>`))
+	w2, _ := zw.Create("pdp.html")
+	_, _ = w2.Write([]byte(`<div>Missing Hooks</div>`))
+	w3, _ := zw.Create("unknown.html")
+	_, _ = w3.Write([]byte(`ignored`))
+	_ = zw.Close()
+
+	res, err := ImportZip(ctx, eng, th.ID, buf.Bytes())
+	if err != nil {
+		t.Fatalf("ImportZip: %v", err)
+	}
+	if res.AllPassed {
+		t.Fatalf("expected AllPassed=false due to missing pdp hooks")
+	}
+	if !res.ImportedSlots["landing"].Passed {
+		t.Fatalf("expected landing to pass, got %+v", res.ImportedSlots["landing"])
+	}
+	if res.ImportedSlots["pdp"].Passed {
+		t.Fatalf("expected pdp to fail hook check")
+	}
+	if len(res.SkippedFiles) != 1 || res.SkippedFiles[0] != "unknown.html" {
+		t.Fatalf("expected unknown.html in SkippedFiles, got %v", res.SkippedFiles)
+	}
+
+	exported, err := ExportZip(ctx, eng, th.ID, 1)
+	if err != nil || len(exported) == 0 {
+		t.Fatalf("ExportZip failed: %v", err)
 	}
 }
