@@ -1,0 +1,377 @@
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	themes "github.com/hmmdlthf/gofilament-themes"
+)
+
+// AuthFunc authenticates an incoming MCP HTTP request (typically via Bearer token)
+// and returns the scoped tenantID, partnerID, authorName, and basePreviewURL.
+type AuthFunc func(r *http.Request) (tenantID, partnerID, authorName, basePreviewURL string, ok bool)
+
+// Server implements a Streamable HTTP / JSON-RPC 2.0 MCP server for AI theme authoring.
+type Server struct {
+	Engine *themes.Engine
+	Auth   AuthFunc
+}
+
+// NewServer constructs an MCP Server wired to engine.
+func NewServer(engine *themes.Engine, auth AuthFunc) *Server {
+	return &Server{Engine: engine, Auth: auth}
+}
+
+type rpcRequest struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      any             `json:"id"`
+	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params,omitempty"`
+}
+
+type rpcError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+type rpcResponse struct {
+	JSONRPC string    `json:"jsonrpc"`
+	ID      any       `json:"id"`
+	Result  any       `json:"result,omitempty"`
+	Error   *rpcError `json:"error,omitempty"`
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeRPC(w, http.StatusMethodNotAllowed, rpcResponse{
+			JSONRPC: "2.0",
+			Error:   &rpcError{Code: -32600, Message: "POST required"},
+		})
+		return
+	}
+	tenantID, partnerID, authorName, baseURL, ok := s.authenticate(r)
+	if !ok || tenantID == "" {
+		writeRPC(w, http.StatusUnauthorized, rpcResponse{
+			JSONRPC: "2.0",
+			Error:   &rpcError{Code: -32001, Message: "unauthorized MCP token"},
+		})
+		return
+	}
+
+	var req rpcRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 2*1024*1024)).Decode(&req); err != nil {
+		writeRPC(w, http.StatusBadRequest, rpcResponse{
+			JSONRPC: "2.0",
+			Error:   &rpcError{Code: -32700, Message: "invalid JSON-RPC payload"},
+		})
+		return
+	}
+
+	ctx := r.Context()
+	switch req.Method {
+	case "initialize":
+		writeRPC(w, http.StatusOK, rpcResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result: map[string]any{
+				"protocolVersion": "2024-11-05",
+				"capabilities": map[string]any{
+					"resources": map[string]any{},
+					"tools":     map[string]any{},
+				},
+				"serverInfo": map[string]any{
+					"name":    "gofilament-themes-mcp",
+					"version": "0.1.0",
+				},
+			},
+		})
+	case "resources/list":
+		writeRPC(w, http.StatusOK, rpcResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result: map[string]any{
+				"resources": []map[string]any{
+					{"uri": "themes://contract", "name": "Theme Contract", "mimeType": "application/json"},
+					{"uri": "themes://brand", "name": "Tenant Brand Context", "mimeType": "application/json"},
+				},
+			},
+		})
+	case "resources/read":
+		s.handleResourceRead(ctx, w, req)
+	case "tools/list":
+		writeRPC(w, http.StatusOK, rpcResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result:  map[string]any{"tools": toolSpecs()},
+		})
+	case "tools/call":
+		s.handleToolCall(ctx, w, req, tenantID, partnerID, authorName, baseURL)
+	default:
+		writeRPC(w, http.StatusOK, rpcResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Error:   &rpcError{Code: -32601, Message: "method not found: " + req.Method},
+		})
+	}
+}
+
+func (s *Server) handleResourceRead(ctx context.Context, w http.ResponseWriter, req rpcRequest) {
+	var p struct {
+		URI string `json:"uri"`
+	}
+	_ = json.Unmarshal(req.Params, &p)
+
+	switch {
+	case p.URI == "themes://contract":
+		raw, err := themes.ContractSchemaJSON(s.Engine.Contract())
+		if err != nil {
+			writeRPC(w, http.StatusOK, rpcResponse{JSONRPC: "2.0", ID: req.ID, Error: &rpcError{Code: -32603, Message: err.Error()}})
+			return
+		}
+		writeRPC(w, http.StatusOK, rpcResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result: map[string]any{
+				"contents": []map[string]any{{"uri": p.URI, "mimeType": "application/json", "text": string(raw)}},
+			},
+		})
+	case p.URI == "themes://brand":
+		brand := themes.BrandContext{BrandName: s.Engine.Contract().AppName}
+		raw, _ := json.MarshalIndent(brand, "", "  ")
+		writeRPC(w, http.StatusOK, rpcResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result: map[string]any{
+				"contents": []map[string]any{{"uri": p.URI, "mimeType": "application/json", "text": string(raw)}},
+			},
+		})
+	case strings.HasPrefix(p.URI, "themes://"):
+		parts := strings.Split(strings.TrimPrefix(p.URI, "themes://"), "/")
+		if len(parts) == 3 && parts[1] == "slot" {
+			tid, err := strconv.ParseInt(parts[0], 10, 64)
+			if err == nil && tid > 0 {
+				th, err := s.Engine.Store().GetTheme(ctx, tid)
+				if err == nil {
+					ver := th.DraftVersion
+					if ver <= 0 {
+						ver = th.ActiveVersion
+					}
+					tpl, err := s.Engine.Store().GetSlotTemplate(ctx, tid, ver, parts[2])
+					if err == nil {
+						writeRPC(w, http.StatusOK, rpcResponse{
+							JSONRPC: "2.0",
+							ID:      req.ID,
+							Result: map[string]any{
+								"contents": []map[string]any{{"uri": p.URI, "mimeType": "text/html", "text": tpl.HTMLContent}},
+							},
+						})
+						return
+					}
+				}
+			}
+		}
+		writeRPC(w, http.StatusOK, rpcResponse{JSONRPC: "2.0", ID: req.ID, Error: &rpcError{Code: -32002, Message: "resource not found"}})
+	default:
+		writeRPC(w, http.StatusOK, rpcResponse{JSONRPC: "2.0", ID: req.ID, Error: &rpcError{Code: -32002, Message: "unknown resource URI"}})
+	}
+}
+
+func (s *Server) handleToolCall(ctx context.Context, w http.ResponseWriter, req rpcRequest, tenantID, partnerID, authorName, baseURL string) {
+	var p struct {
+		Name      string         `json:"name"`
+		Arguments map[string]any `json:"arguments"`
+	}
+	if err := json.Unmarshal(req.Params, &p); err != nil {
+		writeRPC(w, http.StatusOK, rpcResponse{JSONRPC: "2.0", ID: req.ID, Error: &rpcError{Code: -32602, Message: "invalid params"}})
+		return
+	}
+
+	replyText := func(v any, isErr bool) {
+		raw, _ := json.MarshalIndent(v, "", "  ")
+		writeRPC(w, http.StatusOK, rpcResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result: map[string]any{
+				"isError": isErr,
+				"content": []map[string]any{{"type": "text", "text": string(raw)}},
+			},
+		})
+	}
+
+	switch p.Name {
+	case "theme_list":
+		scope, _ := p.Arguments["scope"].(string)
+		if scope == "" {
+			scope = "mine"
+		}
+		list, total, err := s.Engine.Store().ListThemes(ctx, tenantID, partnerID, themes.ThemeFilter{Scope: scope, Limit: 50})
+		if err != nil {
+			replyText(map[string]string{"error": err.Error()}, true)
+			return
+		}
+		replyText(map[string]any{"themes": list, "total": total}, false)
+
+	case "theme_create":
+		name, _ := p.Arguments["name"].(string)
+		desc, _ := p.Arguments["description"].(string)
+		visStr, _ := p.Arguments["visibility"].(string)
+		vis := themes.Visibility(visStr)
+		if vis == "" {
+			vis = themes.VisibilityPublic
+		}
+		if vis != themes.VisibilityPublic && !s.Engine.CanUsePrivateThemes(ctx) {
+			replyText(map[string]string{"error": "private themes require an active plan entitlement"}, true)
+			return
+		}
+		if forkID, ok := asInt64(p.Arguments["fork_from_id"]); ok && forkID > 0 {
+			th, err := s.Engine.Store().ForkTheme(ctx, forkID, tenantID, partnerID, authorName, name, vis)
+			if err != nil {
+				replyText(map[string]string{"error": err.Error()}, true)
+				return
+			}
+			replyText(map[string]any{"theme": th}, false)
+			return
+		}
+		var ownerP *string
+		if partnerID != "" {
+			ownerP = &partnerID
+		}
+		th, err := s.Engine.Store().CreateTheme(ctx, themes.Theme{
+			OwnerTenantID:    &tenantID,
+			OwnerPartnerID:   ownerP,
+			AuthorName:       authorName,
+			Name:             name,
+			Description:      desc,
+			ContractVersion:  s.Engine.Contract().Version,
+			Visibility:       vis,
+			ModerationStatus: themes.ModerationDraft,
+			IsPaidPrivate:    vis != themes.VisibilityPublic,
+			DraftVersion:     1,
+		})
+		if err != nil {
+			replyText(map[string]string{"error": err.Error()}, true)
+			return
+		}
+		replyText(map[string]any{"theme": th}, false)
+
+	case "theme_upsert_slot":
+		themeID, _ := asInt64(p.Arguments["theme_id"])
+		slotName, _ := p.Arguments["slot_name"].(string)
+		html, _ := p.Arguments["html_content"].(string)
+		th, err := s.Engine.Store().GetTheme(ctx, themeID)
+		if err != nil {
+			replyText(map[string]string{"error": "theme not found"}, true)
+			return
+		}
+		if th.OwnerTenantID == nil || *th.OwnerTenantID != tenantID {
+			replyText(map[string]string{"error": "forbidden"}, true)
+			return
+		}
+		val := s.Engine.Validate(slotName, html, th.Visibility)
+		ver := th.DraftVersion
+		if ver <= 0 {
+			ver = 1
+		}
+		tpl, err := s.Engine.Store().UpsertSlotTemplate(ctx, themes.ThemeTemplate{
+			ThemeID:          th.ID,
+			Version:          ver,
+			SlotName:         slotName,
+			HTMLContent:      html,
+			ValidationPassed: val.Passed,
+			ValidationErrors: val.Errors,
+		})
+		if err != nil {
+			replyText(map[string]string{"error": err.Error()}, true)
+			return
+		}
+		s.Engine.InvalidateTheme(th.ID)
+		replyText(map[string]any{"validation": val, "template": tpl}, !val.Passed)
+
+	case "theme_preview_url":
+		themeID, _ := asInt64(p.Arguments["theme_id"])
+		if _, err := s.Engine.Store().GetTheme(ctx, themeID); err != nil {
+			replyText(map[string]string{"error": "theme not found"}, true)
+			return
+		}
+		u := themes.SignPreviewURL(baseURL+"/", themeID, tenantID, 30*time.Minute, s.Engine.PreviewSecret())
+		replyText(map[string]any{"preview_url": u}, false)
+
+	case "theme_publish":
+		themeID, _ := asInt64(p.Arguments["theme_id"])
+		activate, _ := p.Arguments["activate"].(bool)
+		submitPublic, _ := p.Arguments["submit_public"].(bool)
+		th, err := s.Engine.Store().GetTheme(ctx, themeID)
+		if err != nil {
+			replyText(map[string]string{"error": "theme not found"}, true)
+			return
+		}
+		if th.OwnerTenantID == nil || *th.OwnerTenantID != tenantID {
+			replyText(map[string]string{"error": "forbidden"}, true)
+			return
+		}
+		pub, err := s.Engine.Store().PublishTheme(ctx, themeID, submitPublic)
+		if err != nil {
+			replyText(map[string]string{"error": err.Error()}, true)
+			return
+		}
+		if activate {
+			_ = s.Engine.Store().SetInstall(ctx, themes.ThemeInstall{
+				TenantID:      tenantID,
+				ThemeID:       pub.ID,
+				PinnedVersion: pub.ActiveVersion,
+			})
+		}
+		s.Engine.InvalidateTheme(pub.ID)
+		replyText(map[string]any{"theme": pub, "activated": activate}, false)
+
+	default:
+		writeRPC(w, http.StatusOK, rpcResponse{JSONRPC: "2.0", ID: req.ID, Error: &rpcError{Code: -32601, Message: "unknown tool: " + p.Name}})
+	}
+}
+
+func (s *Server) authenticate(r *http.Request) (string, string, string, string, bool) {
+	if s.Auth == nil {
+		return "", "", "", "", false
+	}
+	return s.Auth(r)
+}
+
+func asInt64(v any) (int64, bool) {
+	switch n := v.(type) {
+	case float64:
+		return int64(n), true
+	case int64:
+		return n, true
+	case int:
+		return int64(n), true
+	case string:
+		parsed, err := strconv.ParseInt(strings.TrimSpace(n), 10, 64)
+		return parsed, err == nil
+	default:
+		return 0, false
+	}
+}
+
+func writeRPC(w http.ResponseWriter, status int, res rpcResponse) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(res)
+}
+
+func toolSpecs() []map[string]any {
+	return []map[string]any{
+		{"name": "theme_list", "description": "List tenant themes or approved public library themes."},
+		{"name": "theme_create", "description": "Create a new draft theme (or fork an existing theme)."},
+		{"name": "theme_upsert_slot", "description": "Save and dry-run validate HTML for a storefront slot."},
+		{"name": "theme_preview_url", "description": "Generate a short-lived signed preview URL."},
+		{"name": "theme_publish", "description": "Publish the draft theme version and optionally activate it."},
+	}
+}
+
+var _ = fmt.Sprintf
