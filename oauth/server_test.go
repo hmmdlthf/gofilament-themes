@@ -140,3 +140,53 @@ func TestOAuth21PKCEAndDCRFlow(t *testing.T) {
 		t.Fatalf("unexpected token response: %+v", tokOut)
 	}
 }
+
+func TestConsentAndMetadataUseBranding(t *testing.T) {
+	st := newMemOAuthStore()
+	_, _ = st.RegisterOAuthClient(context.Background(), nil, "Gemini", []string{"https://gemini.google.com/callback"})
+	srv := NewServer(Config{
+		Store: st,
+		ResolveTenant: func(*http.Request) (TenantInfo, bool) {
+			return TenantInfo{TenantID: "tenant-1", StoreName: "ace-it", Brand: themes.Branding{
+				Name: "Ace IT Solutions", LogoURL: "https://cdn.test/logo.png", FaviconURL: "https://cdn.test/fav.ico",
+				PrimaryColor: "#0EA5E9", AccentColor: "red;}body{x", WebsiteURL: "https://ace-it.test", PoweredBy: "Lanka Resellers",
+			}}, true
+		},
+		LoginFn: func(*http.Request, string, string) (SessionInfo, error) { return SessionInfo{}, themes.ErrNotFound },
+	})
+
+	rec := httptest.NewRecorder()
+	q := url.Values{"client_id": {"mcp_cli_test1"}, "redirect_uri": {"https://gemini.google.com/callback"}, "response_type": {"code"}, "code_challenge": {"abc"}, "code_challenge_method": {"S256"}}
+	srv.HandleAuthorize(rec, httptest.NewRequest(http.MethodGet, "/oauth/mcp/authorize?"+q.Encode(), nil))
+	page := rec.Body.String()
+	for _, want := range []string{"<title>Authorize Gemini · Ace IT Solutions</title>", `src="https://cdn.test/logo.png"`, `href="https://cdn.test/fav.ico"`,
+		"--primary:#0EA5E9", "--accent:#2563eb", "Powered by Lanka Resellers", "Ace IT Solutions staff account", `name="password"`} {
+		if !strings.Contains(page, want) {
+			t.Fatalf("consent page missing %q:\n%s", want, page)
+		}
+	}
+
+	rec = httptest.NewRecorder()
+	srv.HandleProtectedResourceMetadata(rec, httptest.NewRequest(http.MethodGet, "https://ace-it.test/.well-known/oauth-protected-resource", nil))
+	var prm map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &prm)
+	if prm["resource_name"] != "Ace IT Solutions Theme Builder" || prm["resource"] != "https://ace-it.test/mcp/themes" {
+		t.Fatalf("protected resource metadata: %v", prm)
+	}
+	rec = httptest.NewRecorder()
+	srv.HandleAuthServerMetadata(rec, httptest.NewRequest(http.MethodGet, "https://ace-it.test/.well-known/oauth-authorization-server", nil))
+	if !strings.Contains(rec.Body.String(), `"service_name":"Ace IT Solutions"`) {
+		t.Fatalf("auth server metadata: %s", rec.Body.String())
+	}
+
+	// No brand: the store name, no logo, default colour, no powered-by line.
+	srv.cfg.ResolveTenant = func(*http.Request) (TenantInfo, bool) {
+		return TenantInfo{TenantID: "t2", StoreName: "Plain Store"}, true
+	}
+	rec = httptest.NewRecorder()
+	srv.HandleAuthorize(rec, httptest.NewRequest(http.MethodGet, "/oauth/mcp/authorize?"+q.Encode(), nil))
+	page = rec.Body.String()
+	if !strings.Contains(page, "Plain Store") || strings.Contains(page, "<img") || strings.Contains(page, "Powered by") || !strings.Contains(page, "--primary:#111827") {
+		t.Fatalf("unbranded consent page:\n%s", page)
+	}
+}

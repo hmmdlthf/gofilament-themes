@@ -2,11 +2,13 @@ package themes
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"html/template"
 	"net/url"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -26,9 +28,17 @@ type limitedWriter struct {
 	buf bytes.Buffer
 	max int
 	hit bool
+	// stop makes every later Write fail, so a dry-run that outlived its
+	// timeout stops at its next output instead of running on.
+	stop atomic.Bool
 }
 
+var errDryRunStopped = errors.New("dry-run stopped")
+
 func (w *limitedWriter) Write(p []byte) (int, error) {
+	if w.stop.Load() {
+		return 0, errDryRunStopped
+	}
 	if w.buf.Len()+len(p) > w.max {
 		w.hit = true
 		return 0, fmt.Errorf("rendered output exceeded %d bytes", w.max)
@@ -71,9 +81,18 @@ func ValidateSlot(slot SlotSpec, funcMap template.FuncMap, htmlContent string, v
 	lw := &limitedWriter{max: maxDryRunOutputBytes}
 	execDone := make(chan error, 1)
 	go func() {
+		// A panic here would take the whole process down (it is not the
+		// request goroutine, so no recovery middleware sees it).
+		defer func() {
+			if r := recover(); r != nil {
+				execDone <- fmt.Errorf("template panicked with mock data: %v", r)
+			}
+		}()
 		execDone <- tpl.Execute(lw, slot.MockData)
 	}()
 
+	timer := time.NewTimer(dryRunTimeout)
+	defer timer.Stop()
 	select {
 	case execErr := <-execDone:
 		if execErr != nil {
@@ -81,7 +100,8 @@ func ValidateSlot(slot SlotSpec, funcMap template.FuncMap, htmlContent string, v
 			res.Errors = append(res.Errors, fmt.Sprintf("template execution error with mock data: %v", execErr))
 			return res
 		}
-	case <-time.After(dryRunTimeout):
+	case <-timer.C:
+		lw.stop.Store(true)
 		res.Passed = false
 		res.Errors = append(res.Errors, fmt.Sprintf("template execution timed out after %s", dryRunTimeout))
 		return res

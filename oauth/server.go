@@ -10,10 +10,12 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
 
+	themes "github.com/hmmdlthf/gofilament-themes"
 	themespg "github.com/hmmdlthf/gofilament-themes/store/postgres"
 )
 
@@ -31,6 +33,30 @@ type OAuthStore interface {
 type TenantInfo struct {
 	TenantID  string
 	StoreName string
+	// Brand is how the consent screen and metadata present the store
+	// (workspace, then partner, then platform branding). Brand.Name
+	// defaults to StoreName.
+	Brand themes.Branding
+}
+
+func (t TenantInfo) branding() themes.Branding {
+	b := t.Brand
+	if strings.TrimSpace(b.Name) == "" {
+		b.Name = t.StoreName
+	}
+	if strings.TrimSpace(b.Name) == "" {
+		b.Name = "Storefront"
+	}
+	return b
+}
+
+// tenant resolves the request's tenant, if any.
+func (s *Server) tenant(r *http.Request) (TenantInfo, bool) {
+	if s.cfg.ResolveTenant == nil {
+		return TenantInfo{}, false
+	}
+	t, ok := s.cfg.ResolveTenant(r)
+	return t, ok && t.TenantID != ""
 }
 
 // SessionInfo describes an already-authenticated staff user in the browser.
@@ -68,18 +94,29 @@ func NewServer(cfg Config) *Server {
 // HandleProtectedResourceMetadata serves GET /.well-known/oauth-protected-resource.
 func (s *Server) HandleProtectedResourceMetadata(w http.ResponseWriter, r *http.Request) {
 	origin := requestOrigin(r)
-	writeJSON(w, http.StatusOK, map[string]any{
+	meta := map[string]any{
 		"resource":                 origin + s.cfg.MCPPath,
 		"authorization_servers":    []string{origin},
 		"bearer_methods_supported": []string{"header"},
 		"scopes_supported":         []string{"themes:read", "themes:write"},
-	})
+	}
+	if t, ok := s.tenant(r); ok {
+		b := t.branding()
+		meta["resource_name"] = b.Name + " Theme Builder" // RFC 9728
+		if b.WebsiteURL != "" {
+			meta["resource_documentation"] = b.WebsiteURL
+		}
+		if icon := b.Icon(); icon != "" {
+			meta["logo_uri"] = icon
+		}
+	}
+	writeJSON(w, http.StatusOK, meta)
 }
 
 // HandleAuthServerMetadata serves GET /.well-known/oauth-authorization-server.
 func (s *Server) HandleAuthServerMetadata(w http.ResponseWriter, r *http.Request) {
 	origin := requestOrigin(r)
-	writeJSON(w, http.StatusOK, map[string]any{
+	meta := map[string]any{
 		"issuer":                                origin,
 		"authorization_endpoint":                origin + "/oauth/mcp/authorize",
 		"token_endpoint":                        origin + "/oauth/mcp/token",
@@ -89,7 +126,18 @@ func (s *Server) HandleAuthServerMetadata(w http.ResponseWriter, r *http.Request
 		"token_endpoint_auth_methods_supported": []string{"none", "client_secret_post"},
 		"code_challenge_methods_supported":      []string{"S256"},
 		"scopes_supported":                      []string{"themes:read", "themes:write"},
-	})
+	}
+	if t, ok := s.tenant(r); ok {
+		b := t.branding()
+		meta["service_name"] = b.Name
+		if b.WebsiteURL != "" {
+			meta["service_documentation"] = b.WebsiteURL
+		}
+		if icon := b.Icon(); icon != "" {
+			meta["logo_uri"] = icon
+		}
+	}
+	writeJSON(w, http.StatusOK, meta)
 }
 
 // HandleRegister serves POST /oauth/mcp/register (RFC 7591 Dynamic Client Registration).
@@ -193,7 +241,7 @@ func (s *Server) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 			u, loginErr := s.cfg.LoginFn(r, email, pass)
 			if loginErr != nil {
 				s.renderConsent(w, consentView{
-					StoreName:     tenant.StoreName,
+					Brand:         tenant.branding(),
 					ClientName:    cli.ClientName,
 					ClientID:      clientID,
 					RedirectURI:   redirectURI,
@@ -238,7 +286,7 @@ func (s *Server) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.renderConsent(w, consentView{
-		StoreName:     tenant.StoreName,
+		Brand:         tenant.branding(),
 		ClientName:    cli.ClientName,
 		ClientID:      clientID,
 		RedirectURI:   redirectURI,
@@ -379,7 +427,7 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 }
 
 type consentView struct {
-	StoreName     string
+	Brand         themes.Branding
 	ClientName    string
 	ClientID      string
 	RedirectURI   string
@@ -391,10 +439,53 @@ type consentView struct {
 	Error         string
 }
 
+var reCSSColor = regexp.MustCompile(`^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$`)
+
+// cssColor returns c when it is a plain hex colour, else def.
+func cssColor(c, def string) string {
+	if reCSSColor.MatchString(strings.TrimSpace(c)) {
+		return strings.TrimSpace(c)
+	}
+	return def
+}
+
+// safeImage keeps http(s) and root-relative image URLs only.
+func safeImage(u string) string {
+	u = strings.TrimSpace(u)
+	if strings.HasPrefix(u, "https://") || strings.HasPrefix(u, "http://") || (strings.HasPrefix(u, "/") && !strings.HasPrefix(u, "//")) {
+		return u
+	}
+	return ""
+}
+
+type consentPage struct {
+	consentView
+	Primary, Accent, Logo, Favicon, Initial string
+}
+
 func (s *Server) renderConsent(w http.ResponseWriter, v consentView) {
+	page := consentPage{
+		consentView: v,
+		Primary:     cssColor(v.Brand.PrimaryColor, "#111827"),
+		Accent:      cssColor(v.Brand.AccentColor, "#2563eb"),
+		Logo:        safeImage(v.Brand.LogoURL),
+		Favicon:     safeImage(v.Brand.FaviconURL),
+	}
+	for _, r := range strings.TrimSpace(v.Brand.Name) {
+		page.Initial = strings.ToUpper(string(r))
+		break
+	}
+	if page.Logo == "" {
+		page.Logo = safeImage(v.Brand.Icon())
+	}
+	if page.Favicon == "" {
+		page.Favicon = safeImage(v.Brand.Icon())
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Frame-Options", "DENY")
 	w.WriteHeader(http.StatusOK)
-	_ = consentTmpl.Execute(w, v)
+	_ = consentTmpl.Execute(w, page)
 }
 
 var consentTmpl = template.Must(template.New("mcp_consent").Parse(`<!doctype html>
@@ -402,25 +493,37 @@ var consentTmpl = template.Must(template.New("mcp_consent").Parse(`<!doctype htm
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Authorize {{.ClientName}} — {{.StoreName}}</title>
+<title>Authorize {{.ClientName}} · {{.Brand.Name}}</title>
+{{if .Favicon}}<link rel="icon" href="{{.Favicon}}">{{end}}
 <style>
-  body{margin:0;min-height:100vh;display:grid;place-items:center;background:#f8fafc;color:#0f172a;font:15px/1.5 system-ui,-apple-system,sans-serif;padding:20px}
-  .card{width:min(440px,100%);background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:28px;box-shadow:0 12px 30px -12px rgba(15,23,42,.15)}
+  :root{--primary:{{.Primary}};--accent:{{.Accent}}}
+  body{margin:0;min-height:100vh;display:grid;place-items:center;background:#f8fafc;color:#0f172a;font:15px/1.5 system-ui,-apple-system,sans-serif;padding:20px;box-sizing:border-box}
+  .card{width:min(440px,100%);background:#fff;border:1px solid #e2e8f0;border-top:4px solid var(--primary);border-radius:16px;padding:28px;box-sizing:border-box;box-shadow:0 12px 30px -12px rgba(15,23,42,.15)}
+  .brand{display:flex;align-items:center;gap:12px;margin-bottom:18px}
+  .brand img{max-height:44px;max-width:180px;object-fit:contain}
+  .brand .mark{width:44px;height:44px;border-radius:12px;background:var(--primary);color:#fff;display:grid;place-items:center;font-weight:700;font-size:1.2rem}
+  .brand strong{font-size:1.05rem}
   h1{margin:0 0 8px;font-size:1.3rem}
   p{margin:0 0 18px;color:#475569}
   .err{background:#fef2f2;color:#b91c1c;border:1px solid #fecaca;padding:10px 12px;border-radius:10px;margin-bottom:14px;font-size:.9rem}
   label{display:block;font-size:.85rem;font-weight:600;margin:10px 0 4px}
   input[type=email],input[type=password]{width:100%;box-sizing:border-box;padding:10px 12px;border:1px solid #cbd5e1;border-radius:10px;font:inherit}
+  input:focus{outline:2px solid var(--accent);outline-offset:1px}
   .actions{display:flex;gap:10px;margin-top:20px}
   button{flex:1;padding:11px 16px;border-radius:10px;border:none;font:600 .95rem inherit;cursor:pointer}
-  .allow{background:#111827;color:#fff}
+  .allow{background:var(--primary);color:#fff}
   .deny{background:#f1f5f9;color:#0f172a}
+  .powered{margin:18px 0 0;text-align:center;font-size:.8rem;color:#94a3b8}
 </style>
 </head>
 <body>
   <div class="card">
+    <div class="brand">
+      {{if .Logo}}<img src="{{.Logo}}" alt="{{.Brand.Name}}">{{else}}<span class="mark" aria-hidden="true">{{.Initial}}</span>{{end}}
+      <strong>{{.Brand.Name}}</strong>
+    </div>
     <h1>Authorize {{.ClientName}}</h1>
-    <p>Allow <strong>{{.ClientName}}</strong> to create, preview, and edit storefront themes for <strong>{{.StoreName}}</strong>?</p>
+    <p>Allow <strong>{{.ClientName}}</strong> to create, preview, and edit storefront themes for <strong>{{.Brand.Name}}</strong>?{{if .NeedsLogin}} Sign in with your {{.Brand.Name}} staff account.{{end}}</p>
     {{if .Error}}<div class="err">{{.Error}}</div>{{end}}
     <form method="POST" action="/oauth/mcp/authorize">
       <input type="hidden" name="client_id" value="{{.ClientID}}">
@@ -431,16 +534,17 @@ var consentTmpl = template.Must(template.New("mcp_consent").Parse(`<!doctype htm
       <input type="hidden" name="state" value="{{.State}}">
       <input type="hidden" name="scope" value="{{.Scope}}">
       {{if .NeedsLogin}}
-        <label for="email">Staff Email</label>
+        <label for="email">Staff email</label>
         <input id="email" name="email" type="email" required autocomplete="email">
         <label for="password">Password</label>
         <input id="password" name="password" type="password" required autocomplete="current-password">
       {{end}}
       <div class="actions">
         <button type="submit" name="decision" value="deny" class="deny" formnovalidate>Deny</button>
-        <button type="submit" name="decision" value="allow" class="allow">Allow Access</button>
+        <button type="submit" name="decision" value="allow" class="allow">Allow access</button>
       </div>
     </form>
+    {{if .Brand.PoweredBy}}<p class="powered">Powered by {{.Brand.PoweredBy}}</p>{{end}}
   </div>
 </body>
 </html>`))

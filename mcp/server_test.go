@@ -224,7 +224,7 @@ func TestMCPLifecycleAndToolSchemas(t *testing.T) {
 	}
 
 	// initialize echoes a supported client version, falls back to the newest otherwise.
-	for requested, want := range map[string]string{"2025-03-26": "2025-03-26", "2024-11-05": "2024-11-05", "1999-01-01": "2025-06-18"} {
+	for requested, want := range map[string]string{"2025-03-26": "2025-03-26", "2024-11-05": "2024-11-05", "2025-06-18": "2025-06-18", "1999-01-01": "2025-11-25"} {
 		rec := post(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"` + requested + `"}}`)
 		if !strings.Contains(rec.Body.String(), `"protocolVersion":"`+want+`"`) {
 			t.Fatalf("initialize %s: want %s, got %s", requested, want, rec.Body.String())
