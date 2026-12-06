@@ -82,11 +82,19 @@ func inspectValue(rv reflect.Value, depth int) []FieldSchema {
 			mv := rv.MapIndex(reflect.ValueOf(k))
 			fs := FieldSchema{Name: k, Type: "any"}
 			if mv.IsValid() && !mv.IsZero() {
-				elem := mv.Elem()
+				// Only interface values (map[string]any) need unwrapping;
+				// typed maps (map[string]string, map[string]T) hold the value
+				// directly and Elem() would panic on them.
+				elem := mv
+				if elem.Kind() == reflect.Interface {
+					elem = elem.Elem()
+				}
 				if elem.IsValid() {
 					fs.Type = elem.Type().String()
 					fs.Children = inspectValue(elem, depth+1)
 				}
+			} else if mv.IsValid() && mv.Kind() != reflect.Interface {
+				fs.Type = mv.Type().String()
 			}
 			out = append(out, fs)
 		}
