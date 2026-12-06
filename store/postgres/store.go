@@ -18,12 +18,16 @@ var MigrationsFS embed.FS
 
 // Migrate applies the embedded PostgreSQL schema and RLS policies.
 func Migrate(ctx context.Context, db *sql.DB) error {
-	raw, err := MigrationsFS.ReadFile("migrations/001_themes.sql")
-	if err != nil {
-		return err
+	for _, name := range []string{"migrations/001_themes.sql", "migrations/002_oauth_mcp.sql"} {
+		raw, err := MigrationsFS.ReadFile(name)
+		if err != nil {
+			return err
+		}
+		if _, err := db.ExecContext(ctx, string(raw)); err != nil {
+			return err
+		}
 	}
-	_, err = db.ExecContext(ctx, string(raw))
-	return err
+	return nil
 }
 
 // Store implements themes.ThemeStore backed by PostgreSQL (*sql.DB).

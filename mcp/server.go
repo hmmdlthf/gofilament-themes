@@ -48,18 +48,20 @@ type rpcResponse struct {
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	tenantID, partnerID, authorName, baseURL, ok := s.authenticate(r)
+	if !ok || tenantID == "" {
+		resMeta := requestOrigin(r) + "/.well-known/oauth-protected-resource"
+		w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer resource_metadata="%s"`, resMeta))
+		writeRPC(w, http.StatusUnauthorized, rpcResponse{
+			JSONRPC: "2.0",
+			Error:   &rpcError{Code: -32001, Message: "unauthorized MCP token"},
+		})
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeRPC(w, http.StatusMethodNotAllowed, rpcResponse{
 			JSONRPC: "2.0",
 			Error:   &rpcError{Code: -32600, Message: "POST required"},
-		})
-		return
-	}
-	tenantID, partnerID, authorName, baseURL, ok := s.authenticate(r)
-	if !ok || tenantID == "" {
-		writeRPC(w, http.StatusUnauthorized, rpcResponse{
-			JSONRPC: "2.0",
-			Error:   &rpcError{Code: -32001, Message: "unauthorized MCP token"},
 		})
 		return
 	}
@@ -372,6 +374,16 @@ func toolSpecs() []map[string]any {
 		{"name": "theme_preview_url", "description": "Generate a short-lived signed preview URL."},
 		{"name": "theme_publish", "description": "Publish the draft theme version and optionally activate it."},
 	}
+}
+
+func requestOrigin(r *http.Request) string {
+	scheme := "https"
+	if p := r.Header.Get("X-Forwarded-Proto"); p != "" {
+		scheme = p
+	} else if r.TLS == nil && (strings.HasPrefix(r.Host, "localhost") || strings.HasPrefix(r.Host, "127.0.0.1")) {
+		scheme = "http"
+	}
+	return scheme + "://" + r.Host
 }
 
 var _ = fmt.Sprintf
