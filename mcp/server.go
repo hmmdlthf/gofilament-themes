@@ -30,7 +30,7 @@ func NewServer(engine *themes.Engine, auth AuthFunc) *Server {
 
 type rpcRequest struct {
 	JSONRPC string          `json:"jsonrpc"`
-	ID      any             `json:"id"`
+	ID      json.RawMessage `json:"id,omitempty"` // absent for notifications
 	Method  string          `json:"method"`
 	Params  json.RawMessage `json:"params,omitempty"`
 }
@@ -75,24 +75,40 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Notifications (no id), e.g. notifications/initialized, get 202 with no
+	// body (Streamable HTTP transport).
+	if len(req.ID) == 0 || (string(req.ID) == "null" && strings.HasPrefix(req.Method, "notifications/")) {
+		w.WriteHeader(http.StatusAccepted)
+		return
+	}
+
 	ctx := r.Context()
 	switch req.Method {
 	case "initialize":
+		var ip struct {
+			ProtocolVersion string `json:"protocolVersion"`
+		}
+		_ = json.Unmarshal(req.Params, &ip)
 		writeRPC(w, http.StatusOK, rpcResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
 			Result: map[string]any{
-				"protocolVersion": "2024-11-05",
+				"protocolVersion": negotiateProtocolVersion(ip.ProtocolVersion),
 				"capabilities": map[string]any{
 					"resources": map[string]any{},
 					"tools":     map[string]any{},
 				},
 				"serverInfo": map[string]any{
 					"name":    "gofilament-themes-mcp",
-					"version": "0.1.0",
+					"version": "0.2.1",
 				},
+				"instructions": "Build storefront themes. Read themes://contract (slots, required hooks, mock data) and " +
+					"themes://brand first, then theme_create, theme_upsert_slot for each slot (fix validation errors " +
+					"and retry), theme_preview_url to review, and theme_publish when done.",
 			},
 		})
+	case "ping":
+		writeRPC(w, http.StatusOK, rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{}})
 	case "resources/list":
 		writeRPC(w, http.StatusOK, rpcResponse{
 			JSONRPC: "2.0",
@@ -110,7 +126,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeRPC(w, http.StatusOK, rpcResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
-			Result:  map[string]any{"tools": toolSpecs()},
+			Result:  map[string]any{"tools": s.toolSpecs()},
 		})
 	case "tools/call":
 		s.handleToolCall(ctx, w, req, tenantID, partnerID, authorName, baseURL)
@@ -366,13 +382,88 @@ func writeRPC(w http.ResponseWriter, status int, res rpcResponse) {
 	_ = json.NewEncoder(w).Encode(res)
 }
 
-func toolSpecs() []map[string]any {
+// supportedProtocolVersions lists MCP revisions this server speaks, newest first.
+var supportedProtocolVersions = []string{"2025-06-18", "2025-03-26", "2024-11-05"}
+
+// negotiateProtocolVersion echoes the client's version when supported, else the newest.
+func negotiateProtocolVersion(requested string) string {
+	for _, v := range supportedProtocolVersions {
+		if v == requested {
+			return v
+		}
+	}
+	return supportedProtocolVersions[0]
+}
+
+func (s *Server) slotNames() []string {
+	if s.Engine == nil {
+		return nil
+	}
+	var names []string
+	for _, sl := range s.Engine.Contract().Slots {
+		names = append(names, sl.Name)
+	}
+	return names
+}
+
+// toolSpecs returns the MCP tool definitions; every tool carries a JSON Schema
+// inputSchema, which MCP clients require.
+func (s *Server) toolSpecs() []map[string]any {
+	obj := func(props map[string]any, required ...string) map[string]any {
+		out := map[string]any{"type": "object", "properties": props, "additionalProperties": false}
+		if len(required) > 0 {
+			out["required"] = required
+		}
+		return out
+	}
+	themeID := map[string]any{"type": "integer", "description": "Theme id (from theme_create or theme_list)."}
+	slot := map[string]any{"type": "string", "description": "Storefront slot name from themes://contract."}
+	if names := s.slotNames(); len(names) > 0 {
+		slot["enum"] = names
+	}
 	return []map[string]any{
-		{"name": "theme_list", "description": "List tenant themes or approved public library themes."},
-		{"name": "theme_create", "description": "Create a new draft theme (or fork an existing theme)."},
-		{"name": "theme_upsert_slot", "description": "Save and dry-run validate HTML for a storefront slot."},
-		{"name": "theme_preview_url", "description": "Generate a short-lived signed preview URL."},
-		{"name": "theme_publish", "description": "Publish the draft theme version and optionally activate it."},
+		{
+			"name":        "theme_list",
+			"description": "List this store's own themes (scope \"mine\") or approved library themes (scope \"library\").",
+			"inputSchema": obj(map[string]any{
+				"scope": map[string]any{"type": "string", "enum": []string{"mine", "library"}, "default": "mine"},
+			}),
+			"annotations": map[string]any{"readOnlyHint": true},
+		},
+		{
+			"name":        "theme_create",
+			"description": "Create a new draft theme, or fork an existing one with fork_from_id. Returns the theme with its id.",
+			"inputSchema": obj(map[string]any{
+				"name":         map[string]any{"type": "string", "description": "Theme name."},
+				"description":  map[string]any{"type": "string"},
+				"visibility":   map[string]any{"type": "string", "enum": []string{"public", "private", "partner"}, "default": "public", "description": "private and partner need a plan entitlement."},
+				"fork_from_id": map[string]any{"type": "integer", "description": "Theme id to fork instead of starting empty."},
+			}, "name"),
+		},
+		{
+			"name":        "theme_upsert_slot",
+			"description": "Save the HTML template for one slot of a draft theme and validate it against the contract. isError is true with the validation errors when it fails; fix and call again.",
+			"inputSchema": obj(map[string]any{
+				"theme_id":     themeID,
+				"slot_name":    slot,
+				"html_content": map[string]any{"type": "string", "description": "Go html/template source for the slot; must keep the slot's required hooks."},
+			}, "theme_id", "slot_name", "html_content"),
+		},
+		{
+			"name":        "theme_preview_url",
+			"description": "Get a signed preview URL for the draft theme, valid for 30 minutes.",
+			"inputSchema": obj(map[string]any{"theme_id": themeID}, "theme_id"),
+			"annotations": map[string]any{"readOnlyHint": true},
+		},
+		{
+			"name":        "theme_publish",
+			"description": "Publish the draft version. activate installs it on this store; submit_public sends it to moderation for the public library.",
+			"inputSchema": obj(map[string]any{
+				"theme_id":      themeID,
+				"activate":      map[string]any{"type": "boolean", "default": false},
+				"submit_public": map[string]any{"type": "boolean", "default": false},
+			}, "theme_id"),
+		},
 	}
 }
 

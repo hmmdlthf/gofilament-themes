@@ -203,3 +203,72 @@ func TestMCPThemeAuthoringLoop(t *testing.T) {
 		t.Fatalf("expected pending_review after publish: %s", rawPub)
 	}
 }
+
+func TestMCPLifecycleAndToolSchemas(t *testing.T) {
+	eng := themes.NewEngine(themes.Config{
+		Store: newMCPMemStore(),
+		Contract: themes.Contract{
+			AppName: "Shop",
+			Version: "v1",
+			Slots:   []themes.SlotSpec{{Name: "landing"}, {Name: "pdp"}},
+		},
+	})
+	srv := NewServer(eng, func(*http.Request) (string, string, string, string, bool) {
+		return "tenant-1", "", "Shop", "https://shop.test", true
+	})
+	post := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/mcp/themes", strings.NewReader(body))
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// initialize echoes a supported client version, falls back to the newest otherwise.
+	for requested, want := range map[string]string{"2025-03-26": "2025-03-26", "2024-11-05": "2024-11-05", "1999-01-01": "2025-06-18"} {
+		rec := post(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"` + requested + `"}}`)
+		if !strings.Contains(rec.Body.String(), `"protocolVersion":"`+want+`"`) {
+			t.Fatalf("initialize %s: want %s, got %s", requested, want, rec.Body.String())
+		}
+	}
+
+	// Notifications get 202 and no body.
+	rec := post(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)
+	if rec.Code != http.StatusAccepted || rec.Body.Len() != 0 {
+		t.Fatalf("notification: want 202 empty, got %d %q", rec.Code, rec.Body.String())
+	}
+
+	// ping returns an empty result with the same id.
+	rec = post(`{"jsonrpc":"2.0","id":"p1","method":"ping"}`)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"id":"p1","result":{}`) {
+		t.Fatalf("ping: got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Every tool has an object inputSchema; slot_name lists the contract slots.
+	rec = post(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
+	var out struct {
+		Result struct {
+			Tools []struct {
+				Name        string         `json:"name"`
+				InputSchema map[string]any `json:"inputSchema"`
+			} `json:"tools"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Result.Tools) != 5 {
+		t.Fatalf("want 5 tools, got %d", len(out.Result.Tools))
+	}
+	for _, tool := range out.Result.Tools {
+		if tool.InputSchema["type"] != "object" {
+			t.Fatalf("tool %s: inputSchema.type = %v", tool.Name, tool.InputSchema["type"])
+		}
+		if tool.Name == "theme_upsert_slot" {
+			props := tool.InputSchema["properties"].(map[string]any)
+			enum, _ := json.Marshal(props["slot_name"].(map[string]any)["enum"])
+			if string(enum) != `["landing","pdp"]` {
+				t.Fatalf("slot_name enum = %s", enum)
+			}
+		}
+	}
+}
