@@ -18,7 +18,7 @@ var MigrationsFS embed.FS
 
 // Migrate applies the embedded PostgreSQL schema and RLS policies.
 func Migrate(ctx context.Context, db *sql.DB) error {
-	for _, name := range []string{"migrations/001_themes.sql", "migrations/002_oauth_mcp.sql"} {
+	for _, name := range []string{"migrations/001_themes.sql"} {
 		raw, err := MigrationsFS.ReadFile(name)
 		if err != nil {
 			return err
