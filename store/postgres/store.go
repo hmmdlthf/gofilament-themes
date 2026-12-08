@@ -160,7 +160,7 @@ func (s *Store) CreateTheme(ctx context.Context, t themes.Theme) (*themes.Theme,
 			$1::uuid, $2, $3, $4, $5, $6,
 			$7, $8, $9, $10, $11,
 			$12, $13, $14, $15, $16,
-			$17, $17
+			$17, $17, $18, $19, $20::jsonb
 		)
 		RETURNING id, owner_tenant_id::text, owner_partner_id, author_name, name, slug, description,
 		          preview_image_url, contract_version, visibility, moderation_status, moderation_notes,
