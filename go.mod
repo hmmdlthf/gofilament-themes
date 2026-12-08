@@ -2,7 +2,10 @@ module github.com/hmmdlthf/gofilament-themes
 
 go 1.27.4
 
-require github.com/golaravel/golaravel v1.31.0
+require (
+	github.com/golaravel/gofilament v1.68.0
+	github.com/golaravel/golaravel v1.33.0
+)
 
 require (
 	ariga.io/atlas v0.31.1-0.20250212144724-069be8033e83 // indirect
@@ -26,4 +29,6 @@ require (
 	golang.org/x/text v0.43.0 // indirect
 )
 
-replace github.com/golaravel/golaravel => github.com/hmmdlthf/golaravel v1.31.0
+replace github.com/golaravel/golaravel => github.com/hmmdlthf/golaravel v1.33.0
+
+replace github.com/golaravel/gofilament => github.com/hmmdlthf/gofilament v1.68.0
