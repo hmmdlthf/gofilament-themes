@@ -64,8 +64,14 @@ func (m *memStore) GetSlotTemplate(_ context.Context, themeID int64, ver int, sl
 	}
 	return t, nil
 }
-func (m *memStore) ListSlotTemplates(_ context.Context, _ int64, _ int) ([]ThemeTemplate, error) {
-	return nil, nil
+func (m *memStore) ListSlotTemplates(_ context.Context, themeID int64, ver int) ([]ThemeTemplate, error) {
+	var out []ThemeTemplate
+	for _, t := range m.slots {
+		if t.ThemeID == themeID && t.Version == ver {
+			out = append(out, *t)
+		}
+	}
+	return out, nil
 }
 func (m *memStore) UpsertSlotTemplate(_ context.Context, tpl ThemeTemplate) (*ThemeTemplate, error) {
 	m.slots[slotKey(tpl.ThemeID, tpl.Version, tpl.SlotName)] = &tpl

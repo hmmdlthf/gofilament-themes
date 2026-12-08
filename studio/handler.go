@@ -238,6 +238,38 @@ func (h *Handler) HandleInstall(w http.ResponseWriter, r *http.Request, themeID 
 	writeJSON(w, http.StatusOK, map[string]any{"installed": true, "theme_id": th.ID, "version": ver})
 }
 
+// HandleUninstall clears the current tenant's installed theme, so every
+// slot renders the host's default templates again. The theme itself is kept.
+func (h *Handler) HandleUninstall(w http.ResponseWriter, r *http.Request) {
+	tenantID, _, _, _, ok := h.resolve(r)
+	if !ok || tenantID == "" {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+	if err := h.Engine.Store().ClearInstall(r.Context(), tenantID); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"installed": false})
+}
+
+// HandleCheck re-validates a theme against the current contract
+// (GET, optional ?version=N).
+func (h *Handler) HandleCheck(w http.ResponseWriter, r *http.Request, themeID int64) {
+	tenantID, _, _, _, ok := h.resolve(r)
+	if !ok || tenantID == "" {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+	ver, _ := strconv.Atoi(r.URL.Query().Get("version"))
+	chk, err := h.Engine.CheckTheme(r.Context(), themeID, ver)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "theme not found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"check": chk, "summary": chk.Summary()})
+}
+
 // HandleFork forks an existing theme into the current tenant's workspace.
 func (h *Handler) HandleFork(w http.ResponseWriter, r *http.Request, themeID int64) {
 	tenantID, partnerID, author, _, ok := h.resolve(r)

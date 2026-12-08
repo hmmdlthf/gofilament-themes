@@ -157,6 +157,9 @@ func ValidateSlot(slot SlotSpec, funcMap template.FuncMap, htmlContent string, v
 		}
 	}
 
+	// Stage 5: section names the host never sends (warnings only).
+	res.Warnings = append(res.Warnings, sectionWarnings(slot, funcMap, htmlContent)...)
+
 	return res
 }
 

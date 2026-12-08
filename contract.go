@@ -15,6 +15,16 @@ type SlotSpec struct {
 	MockData      any
 	RequiredHooks []string
 	AllowJS       bool
+	// Sections lists the section names the host can send to this slot in
+	// its section list (for example "hero", "featured_products"). When set,
+	// validation warns about templates that compare against other names.
+	Sections []string
+	// SectionsField is the data field holding the section list; default
+	// "Sections".
+	SectionsField string
+	// SectionAliases maps old section names to their current names, so
+	// validation can say what a renamed section is called now.
+	SectionAliases map[string]string
 }
 
 // Contract defines all storefront slots, allowlisted template functions,

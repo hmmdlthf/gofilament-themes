@@ -23,6 +23,7 @@ type SlotContractDoc struct {
 	RoutePattern  string        `json:"route_pattern"`
 	RequiredHooks []string      `json:"required_hooks,omitempty"`
 	AllowJS       bool          `json:"allow_js"`
+	Sections      []string      `json:"sections,omitempty"`
 	Fields        []FieldSchema `json:"fields"`
 }
 
@@ -146,6 +147,7 @@ func BuildContractDoc(c Contract) ContractDoc {
 			RoutePattern:  s.RoutePattern,
 			RequiredHooks: s.RequiredHooks,
 			AllowJS:       s.AllowJS,
+			Sections:      s.Sections,
 			Fields:        InspectMockData(s.MockData),
 		})
 	}
@@ -210,6 +212,13 @@ func BuildMasterPrompt(c Contract, opts PromptOptions) string {
 		}
 		if len(s.RequiredHooks) > 0 {
 			b.WriteString("Required Hooks (must appear in rendered HTML): `" + strings.Join(s.RequiredHooks, "`, `") + "`\n")
+		}
+		if len(s.Sections) > 0 {
+			field := "Sections"
+			if spec, ok := c.Slot(s.Name); ok && spec.SectionsField != "" {
+				field = spec.SectionsField
+			}
+			b.WriteString("Sections: range over `." + field + "` in order and render each by name; handle exactly these names: `" + strings.Join(s.Sections, "`, `") + "`\n")
 		}
 		b.WriteString("Template Data Fields:\n")
 		writeFields(&b, s.Fields, "  ")

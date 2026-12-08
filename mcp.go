@@ -134,7 +134,25 @@ func (p *mcpProvider) MCPTools() []mcp.Tool {
 				if err != nil {
 					return mcp.Result{}, err
 				}
-				return mcp.JSON(map[string]any{"items": list, "total": total}), nil
+				if scope != "mine" {
+					return mcp.JSON(map[string]any{"items": list, "total": total}), nil
+				}
+				// Own themes carry a compatibility check against the current
+				// storefront, so an AI sees themes that need fixing.
+				items := make([]map[string]any, 0, len(list))
+				for _, th := range list {
+					raw, _ := json.Marshal(th)
+					var m map[string]any
+					_ = json.Unmarshal(raw, &m)
+					if chk, err := p.o.Engine.CheckTheme(ctx, th.ID, 0); err == nil {
+						m["compatibility"] = chk.Summary()
+						if !chk.OK {
+							m["compatibility_details"] = chk.Slots
+						}
+					}
+					items = append(items, m)
+				}
+				return mcp.JSON(map[string]any{"items": items, "total": total}), nil
 			},
 		},
 		{
