@@ -22,8 +22,9 @@ type SlotSpec struct {
 	// SectionsField is the data field holding the section list; default
 	// "Sections".
 	SectionsField string
-	// SectionAliases maps old section names to their current names, so
-	// validation can say what a renamed section is called now.
+	// SectionAliases maps other names for a section (old names, or names
+	// themes commonly guess) to the real name, so validation can point to
+	// it and hosts can keep such themes working (WithSectionAliases).
 	SectionAliases map[string]string
 }
 

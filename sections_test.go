@@ -42,8 +42,8 @@ func TestValidateWarnsAboutUnknownSections(t *testing.T) {
 		t.Fatalf("section warnings must not fail validation: %v", res.Errors)
 	}
 	all := strings.Join(res.Warnings, "\n")
-	if !strings.Contains(all, `"featured" was renamed to "featured_products"`) {
-		t.Errorf("missing rename warning: %v", res.Warnings)
+	if !strings.Contains(all, `"featured" is not a section name for slot "landing"; use "featured_products"`) {
+		t.Errorf("missing alias warning: %v", res.Warnings)
 	}
 	if !strings.Contains(all, `"branches" is never sent`) {
 		t.Errorf("missing unknown-section warning: %v", res.Warnings)

@@ -170,7 +170,7 @@ func sectionWarnings(slot SlotSpec, funcMap template.FuncMap, htmlContent string
 			continue
 		}
 		if cur, ok := slot.SectionAliases[name]; ok {
-			out = append(out, fmt.Sprintf("section %q was renamed to %q; compare with %q instead", name, cur, cur))
+			out = append(out, fmt.Sprintf("section %q is not a section name for slot %q; use %q", name, slot.Name, cur))
 			continue
 		}
 		out = append(out, fmt.Sprintf("section %q is never sent to slot %q, so that part never shows; known sections: %s",
@@ -179,9 +179,9 @@ func sectionWarnings(slot SlotSpec, funcMap template.FuncMap, htmlContent string
 	return out
 }
 
-// WithSectionAliases returns sections with each renamed section's old
-// names added right after its current name, so templates written before a
-// rename keep matching. Hosts pass the result as the slot's section list.
+// WithSectionAliases returns sections with each section's aliases (old or
+// commonly guessed names) added right after its real name, so templates
+// that compare against an alias keep matching. Hosts pass the result as the slot's section list.
 func WithSectionAliases(sections []string, aliases map[string]string) []string {
 	if len(aliases) == 0 {
 		return sections
