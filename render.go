@@ -67,3 +67,13 @@ func asSectionData(v any) (SectionData, bool) {
 	}
 	return SectionData{}, false
 }
+
+// SectionFuncs returns funcMap plus the "section" function, for hosts that
+// parse templates using {{section .}} themselves (for example their own
+// fallback copy of a slot's default template). Call BindSections on the
+// parsed template before executing it.
+func SectionFuncs(funcMap template.FuncMap) template.FuncMap { return withSectionStub(funcMap) }
+
+// BindSections makes {{section .}} in t render t's own "section-<type>"
+// templates, else fallback's (nil for none). See SectionFuncs.
+func BindSections(t, fallback *template.Template) { bindSections(t, fallback) }
