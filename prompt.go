@@ -24,6 +24,7 @@ type SlotContractDoc struct {
 	RequiredHooks []string      `json:"required_hooks,omitempty"`
 	AllowJS       bool          `json:"allow_js"`
 	Sections      []string      `json:"sections,omitempty"`
+	SectionTypes  []SectionSpec `json:"section_types,omitempty"`
 	Fields        []FieldSchema `json:"fields"`
 }
 
@@ -136,6 +137,14 @@ func BuildContractDoc(c Contract) ContractDoc {
 	for k := range c.FuncMap {
 		funcs = append(funcs, k)
 	}
+	if _, ok := c.FuncMap[SectionFuncName]; !ok {
+		for _, sl := range c.Slots {
+			if len(sl.SectionSpecs) > 0 {
+				funcs = append(funcs, SectionFuncName)
+				break
+			}
+		}
+	}
 	sort.Strings(funcs)
 
 	slots := make([]SlotContractDoc, 0, len(c.Slots))
@@ -147,7 +156,8 @@ func BuildContractDoc(c Contract) ContractDoc {
 			RoutePattern:  s.RoutePattern,
 			RequiredHooks: s.RequiredHooks,
 			AllowJS:       s.AllowJS,
-			Sections:      s.Sections,
+			Sections:      s.SectionNames(),
+			SectionTypes:  s.SectionSpecs,
 			Fields:        InspectMockData(s.MockData),
 		})
 	}
@@ -213,7 +223,17 @@ func BuildMasterPrompt(c Contract, opts PromptOptions) string {
 		if len(s.RequiredHooks) > 0 {
 			b.WriteString("Required Hooks (must appear in rendered HTML): `" + strings.Join(s.RequiredHooks, "`, `") + "`\n")
 		}
-		if len(s.Sections) > 0 {
+		if len(s.SectionTypes) > 0 {
+			spec, _ := c.Slot(s.Name)
+			items := spec.SectionItemsField
+			if items == "" {
+				items = "SectionItems"
+			}
+			b.WriteString("Sections: the workspace chooses and orders its sections. Render them with `{{range ." + items + "}}{{section .}}{{end}}`. " +
+				"`{{section .}}` renders your `{{define \"section-<type>\"}}` template when you define one, otherwise the store's default design for that section, " +
+				"so restyle only the sections you want. Inside a section template, dot has `.ID`, `.Type`, `.Settings` (map, keys below) and `.Data` (loaded by the store).\n")
+			writeSectionTypes(&b, s.SectionTypes)
+		} else if len(s.Sections) > 0 {
 			field := "Sections"
 			if spec, ok := c.Slot(s.Name); ok && spec.SectionsField != "" {
 				field = spec.SectionsField
@@ -231,6 +251,31 @@ func writeFields(b *strings.Builder, fields []FieldSchema, indent string) {
 		fmt.Fprintf(b, "%s- `.%s` (%s)\n", indent, f.Name, f.Type)
 		if len(f.Children) > 0 {
 			writeFields(b, f.Children, indent+"  ")
+		}
+	}
+}
+
+func writeSectionTypes(b *strings.Builder, specs []SectionSpec) {
+	b.WriteString("Section types:\n")
+	for _, sp := range specs {
+		fmt.Fprintf(b, "  - `%s` (%s)", sp.Type, sp.Label)
+		if sp.Description != "" {
+			b.WriteString(": " + sp.Description)
+		}
+		b.WriteString("\n")
+		writeSettingSpecs(b, sp.Settings, "      ")
+	}
+}
+
+func writeSettingSpecs(b *strings.Builder, fields []SettingSpec, indent string) {
+	for _, f := range fields {
+		fmt.Fprintf(b, "%s.Settings.%s (%s)", indent, f.Key, f.Kind)
+		if f.Label != "" {
+			b.WriteString(" " + f.Label)
+		}
+		b.WriteString("\n")
+		if len(f.Fields) > 0 {
+			writeSettingSpecs(b, f.Fields, indent+"  ")
 		}
 	}
 }

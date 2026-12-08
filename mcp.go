@@ -117,7 +117,7 @@ func (p *mcpProvider) MCPTools() []mcp.Tool {
 	if names := p.slotNames(); len(names) > 0 {
 		slot["enum"] = names
 	}
-	return []mcp.Tool{
+	return append([]mcp.Tool{
 		{
 			Name: "themes_list", Title: "List themes",
 			Description: "List this store's own themes (scope \"mine\") or approved library themes (scope \"library\"). Changes nothing.",
@@ -328,6 +328,99 @@ func (p *mcpProvider) MCPTools() []mcp.Tool {
 				}
 				p.o.Engine.InvalidateTheme(pub.ID)
 				return mcp.JSON(map[string]any{"theme": pub, "activated": activate}), nil
+			},
+		},
+	}, p.sectionTools()...)
+}
+
+// sectionTools read and change the workspace's sections (hero, product
+// rows…) when the host stores them (Config.Sections).
+func (p *mcpProvider) sectionTools() []mcp.Tool {
+	eng := p.o.Engine
+	slots := eng.SectionSlots()
+	if eng.Sections() == nil || len(slots) == 0 {
+		return nil
+	}
+	slot := mcp.String("Slot whose sections to use (default " + slots[0] + ")")
+	slot["enum"] = slots
+	pick := func(a mcp.Args) (SlotSpec, bool) {
+		name := a.String("slot_name")
+		if name == "" {
+			name = slots[0]
+		}
+		sp, ok := eng.Contract().Slot(name)
+		return sp, ok && len(sp.SectionSpecs) > 0
+	}
+	sectionItem := mcp.Object(map[string]mcp.Schema{
+		"id":       mcp.String("Keep the id of an existing section; leave empty for a new one"),
+		"type":     mcp.String("Section type from available_types"),
+		"enabled":  mcp.Boolean("Shown on the page"),
+		"settings": {"type": "object", "description": "Settings by key, as listed for the type"},
+	}, "type", "enabled")
+	return []mcp.Tool{
+		{
+			Name: "themes_sections_get", Title: "Get page sections",
+			Description: "The sections this store shows on a page (for example the homepage), in order, with their settings, plus every section type and its settings. Changes nothing.",
+			Annotations: mcp.Annotations{ReadOnly: true},
+			Input:       mcp.Object(map[string]mcp.Schema{"slot_name": slot}),
+			Allow:       p.allow,
+			Handle: func(ctx context.Context, c *mcp.Caller, a mcp.Args) (mcp.Result, error) {
+				tid, _, _ := p.scope(ctx, c)
+				sp, ok := pick(a)
+				if !ok {
+					return mcp.Error("this page has no sections", "valid slots: "+strings.Join(slots, ", ")), nil
+				}
+				secs, err := eng.Sections().GetSections(ctx, tid, sp.Name)
+				if err != nil {
+					return mcp.Result{}, err
+				}
+				return mcp.JSON(map[string]any{"slot_name": sp.Name, "sections": secs, "available_types": sp.SectionSpecs}), nil
+			},
+		},
+		{
+			Name: "themes_sections_save", Title: "Save page sections",
+			Description: "Replace the sections of a page with this ordered list. This changes the live store at once (not a theme draft). " +
+				"Send the full list: sections left out are removed. Keep each existing section's id. isError is true with the problems when the list is invalid; nothing is saved then.",
+			Annotations: mcp.Annotations{Idempotent: true},
+			Input: mcp.Object(map[string]mcp.Schema{
+				"slot_name": slot,
+				"sections":  {"type": "array", "description": "Sections in page order", "items": sectionItem},
+			}, "sections"),
+			Allow: p.allow,
+			Summary: func(a mcp.Args) string {
+				n := 0
+				if list, ok := a["sections"].([]any); ok {
+					n = len(list)
+				}
+				name := a.String("slot_name")
+				if name == "" {
+					name = slots[0]
+				}
+				return fmt.Sprintf("Replace the %s page's sections with %d section(s) on the live store", name, n)
+			},
+			Handle: func(ctx context.Context, c *mcp.Caller, a mcp.Args) (mcp.Result, error) {
+				tid, _, _ := p.scope(ctx, c)
+				sp, ok := pick(a)
+				if !ok {
+					return mcp.Error("this page has no sections", "valid slots: "+strings.Join(slots, ", ")), nil
+				}
+				var in struct {
+					Sections []SectionInstance `json:"sections"`
+				}
+				if err := a.Decode(&in); err != nil {
+					return mcp.Error("sections must be a list of {id, type, enabled, settings}: " + err.Error()), nil
+				}
+				saved, errs, err := eng.SaveSections(ctx, tid, sp.Name, in.Sections)
+				if err != nil {
+					return mcp.Result{}, err
+				}
+				if len(errs) > 0 {
+					res := mcp.JSON(map[string]any{"saved": false, "errors": errs})
+					res.IsError = true
+					return res, nil
+				}
+				return mcp.JSON(map[string]any{"saved": true, "sections": saved,
+					"next": "check the page with themes_preview_url or the live store"}), nil
 			},
 		},
 	}

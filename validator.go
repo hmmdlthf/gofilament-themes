@@ -62,6 +62,12 @@ var (
 
 // ValidateSlot runs the 4-stage validation pipeline on a candidate HTML template.
 func ValidateSlot(slot SlotSpec, funcMap template.FuncMap, htmlContent string, visibility Visibility, allowedScriptHosts []string) ValidationResult {
+	return validateSlot(slot, funcMap, htmlContent, visibility, allowedScriptHosts, nil)
+}
+
+// validateSlot is ValidateSlot with the host's default template for the
+// slot, whose section partials {{section .}} falls back to in the dry run.
+func validateSlot(slot SlotSpec, funcMap template.FuncMap, htmlContent string, visibility Visibility, allowedScriptHosts []string, fallback *template.Template) ValidationResult {
 	res := ValidationResult{Passed: true}
 	if strings.TrimSpace(htmlContent) == "" {
 		res.Passed = false
@@ -70,12 +76,13 @@ func ValidateSlot(slot SlotSpec, funcMap template.FuncMap, htmlContent string, v
 	}
 
 	// Stage 1: Syntax & allowlisted FuncMap parse.
-	tpl, err := template.New(slot.Name).Funcs(funcMap).Parse(htmlContent)
+	tpl, err := template.New(slot.Name).Funcs(withSectionStub(funcMap)).Parse(htmlContent)
 	if err != nil {
 		res.Passed = false
 		res.Errors = append(res.Errors, fmt.Sprintf("template syntax error: %v", err))
 		return res
 	}
+	bindSections(tpl, fallback)
 
 	// Stage 2: Sandboxed dry-run execution with size cap & timeout.
 	lw := &limitedWriter{max: maxDryRunOutputBytes}

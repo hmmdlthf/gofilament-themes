@@ -26,6 +26,12 @@ type SlotSpec struct {
 	// themes commonly guess) to the real name, so validation can point to
 	// it and hosts can keep such themes working (WithSectionAliases).
 	SectionAliases map[string]string
+	// SectionSpecs describe section types with settings (contract v2). Their
+	// types count as section names too.
+	SectionSpecs []SectionSpec
+	// SectionItemsField is the data field holding []SectionData (default
+	// "SectionItems"); templates range over it and call {{section .}}.
+	SectionItemsField string
 }
 
 // Contract defines all storefront slots, allowlisted template functions,
@@ -68,4 +74,14 @@ type Config struct {
 	AllowedScriptHosts []string
 	PrivateGate        func(ctx context.Context) bool
 	BrandContextFn     func(ctx context.Context) (BrandContext, error)
+	// Sections stores each workspace's sections per slot (host-owned data,
+	// e.g. a settings row). Optional; it enables the section AI tools and
+	// Engine.SaveSections.
+	Sections SectionStore
+}
+
+// SectionStore reads and writes a workspace's sections for a slot.
+type SectionStore interface {
+	GetSections(ctx context.Context, tenantID, slot string) ([]SectionInstance, error)
+	SaveSections(ctx context.Context, tenantID, slot string, sections []SectionInstance) error
 }

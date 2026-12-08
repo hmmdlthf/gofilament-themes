@@ -56,8 +56,9 @@ func NewEngine(cfg Config) *Engine {
 		if err != nil {
 			continue
 		}
-		t := template.New(slotName).Funcs(cfg.Contract.FuncMap)
+		t := template.New(slotName).Funcs(withSectionStub(cfg.Contract.FuncMap))
 		if parsed, err := t.Parse(string(raw)); err == nil {
+			bindSections(parsed, nil)
 			e.defaults[slotName] = parsed
 		}
 	}
@@ -90,7 +91,7 @@ func (e *Engine) Validate(slotName, htmlContent string, visibility Visibility) V
 			Errors: []string{fmt.Sprintf("unknown slot %q", slotName)},
 		}
 	}
-	return ValidateSlot(spec, e.cfg.Contract.FuncMap, htmlContent, visibility, e.cfg.AllowedScriptHosts)
+	return validateSlot(spec, e.cfg.Contract.FuncMap, htmlContent, visibility, e.cfg.AllowedScriptHosts, e.defaults[slotName])
 }
 
 // InvalidateTheme evicts all cached compiled templates belonging to themeID.
@@ -202,10 +203,11 @@ func (e *Engine) resolveCustomTemplate(ctx context.Context, tenantID string, pre
 	if !tplRow.ValidationPassed {
 		return nil
 	}
-	parsed, err := template.New(slotName).Funcs(e.cfg.Contract.FuncMap).Parse(tplRow.HTMLContent)
+	parsed, err := template.New(slotName).Funcs(withSectionStub(e.cfg.Contract.FuncMap)).Parse(tplRow.HTMLContent)
 	if err != nil {
 		return nil
 	}
+	bindSections(parsed, e.defaults[slotName])
 	e.putCache(key, parsed)
 	return parsed
 }
