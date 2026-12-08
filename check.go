@@ -40,7 +40,7 @@ func (c ThemeCheck) Issues() int {
 // Summary is a short human-readable line for lists and AI tools.
 func (c ThemeCheck) Summary() string {
 	if len(c.Slots) == 0 {
-		return "no slots saved"
+		return "no templates of its own: uses the store's default design"
 	}
 	var failed, warned int
 	for _, s := range c.Slots {

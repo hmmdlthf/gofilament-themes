@@ -49,6 +49,24 @@ type Theme struct {
 	InstallCount     int              `json:"install_count"`
 	CreatedAt        time.Time        `json:"created_at"`
 	UpdatedAt        time.Time        `json:"updated_at"`
+	// IsSystem marks a platform starter theme (no owner): read-only for
+	// workspaces, which copy (fork) it to edit.
+	IsSystem bool `json:"is_system"`
+	// Category groups themes in the gallery (e.g. "Fashion", "Grocery").
+	Category string `json:"category,omitempty"`
+	// Defaults are applied to a workspace when it installs the theme.
+	Defaults ThemeDefaults `json:"defaults"`
+}
+
+// ThemeDefaults is what a theme brings besides slot templates: design
+// tokens, extra CSS for the host's default templates, and page sections.
+type ThemeDefaults struct {
+	// CSSVars are custom properties ("--accent": "#0f766e") written on :root.
+	CSSVars map[string]string `json:"css_vars,omitempty"`
+	// CSS is extra stylesheet text for the storefront (no scripts).
+	CSS string `json:"css,omitempty"`
+	// Sections are each slot's default sections ("landing": [...]).
+	Sections map[string][]SectionInstance `json:"sections,omitempty"`
 }
 
 // ThemeTemplate stores HTML for a single slot and version of a theme.
@@ -74,10 +92,11 @@ type ThemeInstall struct {
 
 // ThemeFilter filters theme listings.
 type ThemeFilter struct {
-	Scope  string // "mine", "library", "moderation"
-	Search string
-	Limit  int
-	Offset int
+	Scope    string // "mine", "library", "moderation"
+	Category string // only this gallery category
+	Search   string
+	Limit    int
+	Offset   int
 }
 
 // ThemeStore persists themes, versioned slot templates, and tenant installs.

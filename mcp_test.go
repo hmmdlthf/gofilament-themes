@@ -91,7 +91,7 @@ func TestThemeToolsAuthoringLoop(t *testing.T) {
 	for _, tl := range rpc(t, srv, "t1", "tools/list", nil).Result.Tools {
 		names = append(names, tl.Name)
 	}
-	if strings.Join(names, ",") != "themes_list,themes_create,themes_upsert_slot,themes_preview_url,themes_publish" {
+	if strings.Join(names, ",") != "themes_list,themes_create,themes_upsert_slot,themes_preview_url,themes_publish,themes_install,themes_uninstall" {
 		t.Fatalf("tools: %v", names)
 	}
 	if res := rpc(t, srv, "t1", "resources/read", map[string]any{"uri": "themes://brand"}); !strings.Contains(res.Result.Contents[0].Text, "Store t1") {

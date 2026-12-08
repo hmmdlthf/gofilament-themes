@@ -211,31 +211,28 @@ func (h *Handler) HandlePublish(w http.ResponseWriter, r *http.Request, themeID 
 	writeJSON(w, http.StatusOK, map[string]any{"theme": pub})
 }
 
-// HandleInstall activates a theme for the current tenant.
+// HandleInstall makes a theme the current tenant's storefront theme
+// (body {"apply_defaults": true} also applies its default sections).
 func (h *Handler) HandleInstall(w http.ResponseWriter, r *http.Request, themeID int64) {
 	tenantID, _, _, _, ok := h.resolve(r)
 	if !ok || tenantID == "" {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 		return
 	}
-	th, err := h.Engine.Store().GetTheme(r.Context(), themeID)
+	var req struct {
+		ApplyDefaults bool `json:"apply_defaults"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req)
+	th, err := h.Engine.Install(r.Context(), tenantID, themeID, themes.InstallOptions{ApplyDefaults: req.ApplyDefaults})
 	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "theme not found"})
+		if th == nil {
+			writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"installed": true, "theme_id": th.ID, "warning": err.Error()})
 		return
 	}
-	ver := th.ActiveVersion
-	if ver <= 0 {
-		ver = th.DraftVersion
-	}
-	if err := h.Engine.Store().SetInstall(r.Context(), themes.ThemeInstall{
-		TenantID:      tenantID,
-		ThemeID:       th.ID,
-		PinnedVersion: ver,
-	}); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"installed": true, "theme_id": th.ID, "version": ver})
+	writeJSON(w, http.StatusOK, map[string]any{"installed": true, "theme_id": th.ID, "version": th.ActiveVersion})
 }
 
 // HandleUninstall clears the current tenant's installed theme, so every
@@ -246,7 +243,7 @@ func (h *Handler) HandleUninstall(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 		return
 	}
-	if err := h.Engine.Store().ClearInstall(r.Context(), tenantID); err != nil {
+	if err := h.Engine.Uninstall(r.Context(), tenantID); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}

@@ -36,6 +36,19 @@ func slotKey(themeID int64, ver int, slot string) string {
 func (m *memStore) ListThemes(_ context.Context, _, _ string, _ ThemeFilter) ([]Theme, int, error) {
 	return nil, 0, nil
 }
+func (m *memStore) FindSystemTheme(_ context.Context, slug string) (*Theme, error) {
+	for _, t := range m.themes {
+		if t.IsSystem && t.Slug == slug {
+			c := *t
+			return &c, nil
+		}
+	}
+	return nil, ErrNotFound
+}
+func (m *memStore) SetActiveVersion(_ context.Context, id int64, v int) error {
+	m.themes[id].ActiveVersion, m.themes[id].DraftVersion = v, v
+	return nil
+}
 func (m *memStore) GetTheme(_ context.Context, id int64) (*Theme, error) {
 	t, ok := m.themes[id]
 	if !ok {

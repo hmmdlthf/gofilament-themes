@@ -18,7 +18,7 @@ var MigrationsFS embed.FS
 
 // Migrate applies the embedded PostgreSQL schema and RLS policies.
 func Migrate(ctx context.Context, db *sql.DB) error {
-	for _, name := range []string{"migrations/001_themes.sql"} {
+	for _, name := range []string{"migrations/001_themes.sql", "migrations/002_system_themes.sql"} {
 		raw, err := MigrationsFS.ReadFile(name)
 		if err != nil {
 			return err
@@ -71,6 +71,9 @@ func (s *Store) ListThemes(ctx context.Context, tenantID, partnerID string, filt
 		}
 	}
 
+	if c := strings.TrimSpace(filter.Category); c != "" {
+		where = append(where, "category = "+addArg(c))
+	}
 	if q := strings.TrimSpace(filter.Search); q != "" {
 		p := addArg("%" + strings.ToLower(q) + "%")
 		where = append(where, "(lower(name) LIKE "+p+" OR lower(description) LIKE "+p+")")
@@ -92,9 +95,9 @@ func (s *Store) ListThemes(ctx context.Context, tenantID, partnerID string, filt
 		SELECT id, owner_tenant_id::text, owner_partner_id, author_name, name, slug, description,
 		       preview_image_url, contract_version, visibility, moderation_status, moderation_notes,
 		       is_paid_private, active_version, draft_version, forked_from_id, install_count,
-		       created_at, updated_at
+		       created_at, updated_at, is_system, category, defaults
 		FROM public.storefront_themes`+whereSQL+`
-		ORDER BY install_count DESC, id DESC
+		ORDER BY is_system DESC, install_count DESC, id DESC
 		LIMIT `+limP+` OFFSET `+offP, args...)
 	if err != nil {
 		return nil, 0, err
@@ -117,7 +120,7 @@ func (s *Store) GetTheme(ctx context.Context, themeID int64) (*themes.Theme, err
 		SELECT id, owner_tenant_id::text, owner_partner_id, author_name, name, slug, description,
 		       preview_image_url, contract_version, visibility, moderation_status, moderation_notes,
 		       is_paid_private, active_version, draft_version, forked_from_id, install_count,
-		       created_at, updated_at
+		       created_at, updated_at, is_system, category, defaults
 		FROM public.storefront_themes
 		WHERE id = $1`, themeID)
 	th, err := scanTheme(row)
@@ -152,7 +155,7 @@ func (s *Store) CreateTheme(ctx context.Context, t themes.Theme) (*themes.Theme,
 			owner_tenant_id, owner_partner_id, author_name, name, slug, description,
 			preview_image_url, contract_version, visibility, moderation_status, moderation_notes,
 			is_paid_private, active_version, draft_version, forked_from_id, install_count,
-			created_at, updated_at
+			created_at, updated_at, is_system, category, defaults
 		) VALUES (
 			$1::uuid, $2, $3, $4, $5, $6,
 			$7, $8, $9, $10, $11,
@@ -162,11 +165,11 @@ func (s *Store) CreateTheme(ctx context.Context, t themes.Theme) (*themes.Theme,
 		RETURNING id, owner_tenant_id::text, owner_partner_id, author_name, name, slug, description,
 		          preview_image_url, contract_version, visibility, moderation_status, moderation_notes,
 		          is_paid_private, active_version, draft_version, forked_from_id, install_count,
-		          created_at, updated_at`,
+		          created_at, updated_at, is_system, category, defaults`,
 		t.OwnerTenantID, t.OwnerPartnerID, t.AuthorName, t.Name, t.Slug, t.Description,
 		t.PreviewImageURL, t.ContractVersion, string(t.Visibility), string(t.ModerationStatus), t.ModerationNotes,
 		t.IsPaidPrivate, t.ActiveVersion, t.DraftVersion, t.ForkedFromID, t.InstallCount,
-		now,
+		now, t.IsSystem, t.Category, defaultsJSON(t.Defaults),
 	)
 	out, err := scanTheme(row)
 	if err != nil {
@@ -185,13 +188,16 @@ func (s *Store) UpdateTheme(ctx context.Context, t themes.Theme) (*themes.Theme,
 		    preview_image_url = $5,
 		    visibility = $6,
 		    is_paid_private = $7,
-		    updated_at = $8
+		    updated_at = $8,
+		    category = $9,
+		    defaults = $10::jsonb
 		WHERE id = $1
 		RETURNING id, owner_tenant_id::text, owner_partner_id, author_name, name, slug, description,
 		          preview_image_url, contract_version, visibility, moderation_status, moderation_notes,
 		          is_paid_private, active_version, draft_version, forked_from_id, install_count,
-		          created_at, updated_at`,
+		          created_at, updated_at, is_system, category, defaults`,
 		t.ID, t.Name, t.Slug, t.Description, t.PreviewImageURL, string(t.Visibility), t.IsPaidPrivate, now,
+		t.Category, defaultsJSON(t.Defaults),
 	)
 	out, err := scanTheme(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -302,7 +308,7 @@ func (s *Store) PublishTheme(ctx context.Context, themeID int64, submitPublic bo
 		RETURNING id, owner_tenant_id::text, owner_partner_id, author_name, name, slug, description,
 		          preview_image_url, contract_version, visibility, moderation_status, moderation_notes,
 		          is_paid_private, active_version, draft_version, forked_from_id, install_count,
-		          created_at, updated_at`,
+		          created_at, updated_at, is_system, category, defaults`,
 		themeID, string(nextStatus),
 	)
 	out, err := scanTheme(row)
@@ -322,7 +328,7 @@ func (s *Store) ModerateTheme(ctx context.Context, themeID int64, status themes.
 		RETURNING id, owner_tenant_id::text, owner_partner_id, author_name, name, slug, description,
 		          preview_image_url, contract_version, visibility, moderation_status, moderation_notes,
 		          is_paid_private, active_version, draft_version, forked_from_id, install_count,
-		          created_at, updated_at`,
+		          created_at, updated_at, is_system, category, defaults`,
 		themeID, string(status), notes,
 	)
 	out, err := scanTheme(row)
@@ -372,6 +378,9 @@ func (s *Store) ForkTheme(ctx context.Context, sourceThemeID int64, newOwnerTena
 		IsPaidPrivate:    vis != themes.VisibilityPublic,
 		DraftVersion:     1,
 		ForkedFromID:     &sourceThemeID,
+		PreviewImageURL:  src.PreviewImageURL,
+		Category:         src.Category,
+		Defaults:         src.Defaults,
 	})
 	if err != nil {
 		return nil, err
@@ -441,12 +450,16 @@ func scanTheme(r scanner) (themes.Theme, error) {
 	var ownerT, ownerP sql.NullString
 	var forked sql.NullInt64
 	var vis, mod string
+	var defaults []byte
 	err := r.Scan(
 		&th.ID, &ownerT, &ownerP, &th.AuthorName, &th.Name, &th.Slug, &th.Description,
 		&th.PreviewImageURL, &th.ContractVersion, &vis, &mod, &th.ModerationNotes,
 		&th.IsPaidPrivate, &th.ActiveVersion, &th.DraftVersion, &forked, &th.InstallCount,
-		&th.CreatedAt, &th.UpdatedAt,
+		&th.CreatedAt, &th.UpdatedAt, &th.IsSystem, &th.Category, &defaults,
 	)
+	if err == nil && len(defaults) > 0 {
+		_ = json.Unmarshal(defaults, &th.Defaults)
+	}
 	if err != nil {
 		return th, err
 	}
@@ -462,6 +475,41 @@ func scanTheme(r scanner) (themes.Theme, error) {
 	th.Visibility = themes.Visibility(vis)
 	th.ModerationStatus = themes.ModerationStatus(mod)
 	return th, nil
+}
+
+func defaultsJSON(d themes.ThemeDefaults) string {
+	b, err := json.Marshal(d)
+	if err != nil {
+		return "{}"
+	}
+	return string(b)
+}
+
+// FindSystemTheme returns the platform starter theme with slug.
+func (s *Store) FindSystemTheme(ctx context.Context, slug string) (*themes.Theme, error) {
+	row := s.db.QueryRowContext(ctx, `
+		SELECT id, owner_tenant_id::text, owner_partner_id, author_name, name, slug, description,
+		       preview_image_url, contract_version, visibility, moderation_status, moderation_notes,
+		       is_paid_private, active_version, draft_version, forked_from_id, install_count,
+		       created_at, updated_at, is_system, category, defaults
+		FROM public.storefront_themes
+		WHERE is_system AND owner_tenant_id IS NULL AND slug = $1
+		ORDER BY id LIMIT 1`, slug)
+	th, err := scanTheme(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, themes.ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &th, nil
+}
+
+// SetActiveVersion points a theme at a version (system theme updates).
+func (s *Store) SetActiveVersion(ctx context.Context, themeID int64, version int) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE public.storefront_themes
+		SET active_version = $2, draft_version = $2, updated_at = NOW() WHERE id = $1`, themeID, version)
+	return err
 }
 
 func slugify(s string) string {

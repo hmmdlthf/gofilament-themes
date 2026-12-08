@@ -78,6 +78,10 @@ type Config struct {
 	// e.g. a settings row). Optional; it enables the section AI tools and
 	// Engine.SaveSections.
 	Sections SectionStore
+	// OnInstall runs after Engine.Install made a theme the workspace's
+	// storefront theme; hosts apply the theme's default sections there
+	// (when opts.ApplyDefaults) and any other settings.
+	OnInstall func(ctx context.Context, tenantID string, th Theme, opts InstallOptions) error
 }
 
 // SectionStore reads and writes a workspace's sections for a slot.

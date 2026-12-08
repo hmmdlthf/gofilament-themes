@@ -330,6 +330,54 @@ func (p *mcpProvider) MCPTools() []mcp.Tool {
 				return mcp.JSON(map[string]any{"theme": pub, "activated": activate}), nil
 			},
 		},
+		{
+			Name: "themes_install", Title: "Use theme on the store",
+			Description: "Make a published theme (your own or one from the library, such as a starter theme) the live store's design. " +
+				"apply_sections true also replaces the page sections with the theme's suggested ones. Changes the live store at once.",
+			Input: mcp.Object(map[string]mcp.Schema{
+				"theme_id":       themeID,
+				"apply_sections": mcp.Boolean("Also use the theme's suggested page sections (replaces the current ones)"),
+			}, "theme_id"),
+			Allow: p.allow,
+			Summary: func(a mcp.Args) string {
+				s := "Make theme " + a.String("theme_id") + " the live store's design"
+				if a.Bool("apply_sections") {
+					s += " and replace the page sections with its suggested ones"
+				}
+				return s
+			},
+			Handle: func(ctx context.Context, c *mcp.Caller, a mcp.Args) (mcp.Result, error) {
+				tid, _, _ := p.scope(ctx, c)
+				id, _ := a.Int64("theme_id")
+				if id <= 0 {
+					return mcp.Error("theme_id is required (from themes_list)"), nil
+				}
+				th, err := p.o.Engine.Install(ctx, tid, id, InstallOptions{ApplyDefaults: a.Bool("apply_sections")})
+				if err != nil && th == nil {
+					return mcp.Error(err.Error(), "list installable themes with themes_list scope library or mine"), nil
+				}
+				out := map[string]any{"installed": true, "theme_id": th.ID, "name": th.Name}
+				if err != nil {
+					out["warning"] = err.Error()
+				}
+				return mcp.JSON(out), nil
+			},
+		},
+		{
+			Name: "themes_uninstall", Title: "Use the default design",
+			Description: "Stop using the installed theme: the live store shows the default design again. The theme itself is kept.",
+			Annotations: mcp.Annotations{Idempotent: true},
+			Input:       mcp.Object(map[string]mcp.Schema{}),
+			Allow:       p.allow,
+			Summary:     func(mcp.Args) string { return "Switch the live store back to the default design" },
+			Handle: func(ctx context.Context, c *mcp.Caller, a mcp.Args) (mcp.Result, error) {
+				tid, _, _ := p.scope(ctx, c)
+				if err := p.o.Engine.Uninstall(ctx, tid); err != nil {
+					return mcp.Result{}, err
+				}
+				return mcp.JSON(map[string]any{"installed": false}), nil
+			},
+		},
 	}, p.sectionTools()...)
 }
 
