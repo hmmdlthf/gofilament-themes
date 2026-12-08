@@ -3,7 +3,7 @@ module github.com/hmmdlthf/gofilament-themes
 go 1.27.4
 
 require (
-	github.com/golaravel/gofilament v1.68.0
+	github.com/golaravel/gofilament v1.69.0
 	github.com/golaravel/golaravel v1.33.0
 )
 
@@ -31,4 +31,4 @@ require (
 
 replace github.com/golaravel/golaravel => github.com/hmmdlthf/golaravel v1.33.0
 
-replace github.com/golaravel/gofilament => github.com/hmmdlthf/gofilament v1.68.0
+replace github.com/golaravel/gofilament => github.com/hmmdlthf/gofilament v1.69.0
