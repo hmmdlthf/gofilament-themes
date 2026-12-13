@@ -17,6 +17,7 @@ type cacheKey struct {
 	themeID  int64
 	version  int
 	slotName string
+	funcsKey string
 }
 
 type cacheEntry struct {
@@ -33,6 +34,9 @@ type Engine struct {
 	ll       *list.List
 	items    map[cacheKey]*list.Element
 	defaults map[string]*template.Template
+	// defaultSrc keeps each default slot's source, to parse it again with
+	// per-render funcs (an executed template can't be cloned).
+	defaultSrc map[string]string
 }
 
 // NewEngine creates a theme Engine and pre-parses all DefaultFS fallback slots.
@@ -42,11 +46,12 @@ func NewEngine(cfg Config) *Engine {
 		capN = 256
 	}
 	e := &Engine{
-		cfg:      cfg,
-		cap:      capN,
-		ll:       list.New(),
-		items:    make(map[cacheKey]*list.Element, capN),
-		defaults: make(map[string]*template.Template, len(cfg.Contract.DefaultMap)),
+		cfg:        cfg,
+		cap:        capN,
+		ll:         list.New(),
+		items:      make(map[cacheKey]*list.Element, capN),
+		defaults:   make(map[string]*template.Template, len(cfg.Contract.DefaultMap)),
+		defaultSrc: make(map[string]string, len(cfg.Contract.DefaultMap)),
 	}
 	for slotName, path := range cfg.Contract.DefaultMap {
 		if cfg.Contract.DefaultFS == nil {
@@ -60,6 +65,7 @@ func NewEngine(cfg Config) *Engine {
 		if parsed, err := t.Parse(string(raw)); err == nil {
 			bindSections(parsed, nil)
 			e.defaults[slotName] = parsed
+			e.defaultSrc[slotName] = string(raw)
 		}
 	}
 	return e
@@ -136,14 +142,15 @@ func (e *Engine) Render(ctx context.Context, w io.Writer, tenantID string, previ
 // RenderToBuffer resolves the custom (or preview) template for slotName, executes it,
 // and falls back transparently to DefaultFS if the slot is missing or errors at runtime.
 func (e *Engine) RenderToBuffer(ctx context.Context, tenantID string, previewThemeID int64, slotName string, data any) ([]byte, error) {
-	if custom := e.resolveCustomTemplate(ctx, tenantID, previewThemeID, slotName); custom != nil {
+	rf := renderFuncsFrom(ctx)
+	if custom := e.resolveCustomTemplate(ctx, tenantID, previewThemeID, slotName, rf); custom != nil {
 		var buf bytes.Buffer
 		if err := custom.Execute(&buf, data); err == nil {
 			return buf.Bytes(), nil
 		}
 	}
-	def, ok := e.defaults[slotName]
-	if !ok {
+	def := e.defaultFor(slotName, rf)
+	if def == nil {
 		return nil, fmt.Errorf("themes: no template available for slot %q", slotName)
 	}
 	var buf bytes.Buffer
@@ -153,7 +160,7 @@ func (e *Engine) RenderToBuffer(ctx context.Context, tenantID string, previewThe
 	return buf.Bytes(), nil
 }
 
-func (e *Engine) resolveCustomTemplate(ctx context.Context, tenantID string, previewThemeID int64, slotName string) *template.Template {
+func (e *Engine) resolveCustomTemplate(ctx context.Context, tenantID string, previewThemeID int64, slotName string, rf RenderFuncs) *template.Template {
 	if e.cfg.Store == nil {
 		return nil
 	}
@@ -188,7 +195,7 @@ func (e *Engine) resolveCustomTemplate(ctx context.Context, tenantID string, pre
 		return nil
 	}
 
-	key := cacheKey{themeID: themeID, version: version, slotName: slotName}
+	key := cacheKey{themeID: themeID, version: version, slotName: slotName, funcsKey: rf.Key}
 	if cached := e.getCache(key); cached != nil {
 		return cached
 	}
@@ -203,11 +210,11 @@ func (e *Engine) resolveCustomTemplate(ctx context.Context, tenantID string, pre
 	if !tplRow.ValidationPassed {
 		return nil
 	}
-	parsed, err := template.New(slotName).Funcs(withSectionStub(e.cfg.Contract.FuncMap)).Parse(tplRow.HTMLContent)
+	parsed, err := template.New(slotName).Funcs(e.funcsFor(rf)).Parse(tplRow.HTMLContent)
 	if err != nil {
 		return nil
 	}
-	bindSections(parsed, e.defaults[slotName])
+	bindSections(parsed, e.defaultFor(slotName, rf))
 	e.putCache(key, parsed)
 	return parsed
 }
