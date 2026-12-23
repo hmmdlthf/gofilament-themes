@@ -36,8 +36,8 @@ github.com/hashicorp/hcl/v2 v2.13.0 h1:0Apadu1w6M11dyGFxWnmhhcMjkbAiKCv7G1r/2QgC
 github.com/hashicorp/hcl/v2 v2.13.0/go.mod h1:e4z5nxYlWNPdDSNYX+ph14EvWYMFm3eP0zIUqPc2jr0=
 github.com/hmmdlthf/gofilament v1.93.0 h1:7SLmmzeB3opxKJuGslon6sgwQ/XqwhPnZbj2mndJjZ8=
 github.com/hmmdlthf/gofilament v1.93.0/go.mod h1:D3/oJuBP89nbKeATRLysded4Z4ANLMA/vu9f7SLmPzg=
-github.com/hmmdlthf/golaravel v1.45.0 h1:rUShRER3ovvL0iuCATU0MNrInEidCy8iA4tu9/et+n0=
-github.com/hmmdlthf/golaravel v1.45.0/go.mod h1:ONQy32ssKa0dRcImWEQlKZuS6nZXh1kytdz1M92FCeo=
+github.com/hmmdlthf/golaravel v1.45.1-0.20261223230732-f863aab8122b h1:TkuRsl+bI9gL/37NpTEPFf2htfqIdEA7ymdyDeuCGFM=
+github.com/hmmdlthf/golaravel v1.45.1-0.20261223230732-f863aab8122b/go.mod h1:ONQy32ssKa0dRcImWEQlKZuS6nZXh1kytdz1M92FCeo=
 github.com/kr/pretty v0.1.0 h1:L/CwN0zerZDmRFUapSPitk6f+Q3+0za1rQkzVuMiMFI=
 github.com/kr/pretty v0.1.0/go.mod h1:dAy3ld7l9f0ibDNOQOHHMYYIIbhfbHSm3C4ZsoJORNo=
 github.com/kr/text v0.2.0 h1:5Nx0Ya0ZqY2ygV366QzturHI13Jq95ApcVaJBhpS+AY=

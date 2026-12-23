@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"github.com/hmmdlthf/golaravel/pkg/ai/photoprompt"
 )
 
 // ErrNotFound is returned when a requested theme, template, or install does not exist.
@@ -67,6 +69,10 @@ type ThemeDefaults struct {
 	CSS string `json:"css,omitempty"`
 	// Sections are each slot's default sections ("landing": [...]).
 	Sections map[string][]SectionInstance `json:"sections,omitempty"`
+	// PhotoStyles say how product photos should look in this theme: a few
+	// variations a shop picks from. photoprompt.Build turns one into a
+	// prompt for an image AI. See Engine.PhotoStyles.
+	PhotoStyles []photoprompt.Style `json:"photo_styles,omitempty"`
 }
 
 // ThemeTemplate stores HTML for a single slot and version of a theme.
