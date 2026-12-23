@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/golaravel/golaravel/pkg/mcp"
 	themes "github.com/hmmdlthf/gofilament-themes"
+	"github.com/hmmdlthf/golaravel/pkg/mcp"
 )
 
 func newThemeConnector(t *testing.T, st themes.ThemeStore, allow bool) *mcp.Server {

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/golaravel/golaravel/pkg/mcp"
+	"github.com/hmmdlthf/golaravel/pkg/mcp"
 )
 
 // MCPOptions configures the theme tools an AI connector offers (see

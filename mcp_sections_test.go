@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/golaravel/golaravel/pkg/mcp"
+	"github.com/hmmdlthf/golaravel/pkg/mcp"
 
 	themes "github.com/hmmdlthf/gofilament-themes"
 )

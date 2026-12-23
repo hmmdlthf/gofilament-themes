@@ -3,8 +3,8 @@ module github.com/hmmdlthf/gofilament-themes
 go 1.27.4
 
 require (
-	github.com/golaravel/gofilament v1.71.0
-	github.com/golaravel/golaravel v1.34.0
+	github.com/golaravel/gofilament v1.93.0
+	github.com/hmmdlthf/golaravel v1.45.0
 	github.com/lib/pq v1.12.3
 )
 
@@ -16,6 +16,8 @@ require (
 	github.com/apparentlymart/go-textseg/v13 v13.0.0 // indirect
 	github.com/apparentlymart/go-textseg/v15 v15.0.0 // indirect
 	github.com/bmatcuk/doublestar v1.3.4 // indirect
+	github.com/ebitengine/purego v0.10.1 // indirect
+	github.com/gen2brain/webp v0.6.4 // indirect
 	github.com/go-openapi/inflect v0.19.0 // indirect
 	github.com/goccy/go-json v0.12.0 // indirect
 	github.com/google/go-cmp v0.7.0 // indirect
@@ -26,10 +28,9 @@ require (
 	github.com/zclconf/go-cty v1.14.4 // indirect
 	github.com/zclconf/go-cty-yaml v1.1.0 // indirect
 	golang.org/x/crypto v0.58.0 // indirect
-	golang.org/x/sys v0.49.0 // indirect
-	golang.org/x/text v0.43.0 // indirect
+	golang.org/x/image v0.49.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
+	golang.org/x/text v0.45.0 // indirect
 )
 
-replace github.com/golaravel/golaravel => github.com/hmmdlthf/golaravel v1.34.0
-
-replace github.com/golaravel/gofilament => github.com/hmmdlthf/gofilament v1.71.0
+replace github.com/golaravel/gofilament => github.com/hmmdlthf/gofilament v1.93.0
