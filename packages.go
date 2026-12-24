@@ -13,6 +13,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/hmmdlthf/golaravel/pkg/ai/photoprompt"
 )
 
 // ThemePackage is a theme shipped as files: theme.json (name, category,
@@ -90,6 +92,13 @@ func LoadPackages(fsys fs.FS, root string) ([]ThemePackage, error) {
 		}
 		if p.Name == "" {
 			return nil, fmt.Errorf("themes: %s/theme.json has no name", dir)
+		}
+		keys := map[string]bool{}
+		for _, st := range p.Defaults.PhotoStyles {
+			if st.Key == "" || st.Name == "" || keys[st.Key] {
+				return nil, fmt.Errorf("themes: %s/theme.json: photo style %q needs its own key and a name", dir, st.Key)
+			}
+			keys[st.Key] = true
 		}
 		out = append(out, p)
 	}
@@ -269,16 +278,33 @@ func (e *Engine) Uninstall(ctx context.Context, tenantID string) error {
 // and extra CSS as one safe <style> body (empty when nothing is
 // installed). Hosts put it after their own stylesheet.
 func (e *Engine) InstalledStyle(ctx context.Context, tenantID string) template.CSS {
-	if e.cfg.Store == nil || tenantID == "" {
+	th, vars, err := e.InstalledTheme(ctx, tenantID)
+	if err != nil || th == nil {
 		return ""
+	}
+	return StyleCSS(vars, th.Defaults.CSS)
+}
+
+// InstalledTheme returns the workspace's installed theme and its CSS
+// variables with the workspace's own values applied. The theme is nil when
+// none is installed.
+func (e *Engine) InstalledTheme(ctx context.Context, tenantID string) (*Theme, map[string]string, error) {
+	if e.cfg.Store == nil || tenantID == "" {
+		return nil, nil, nil
 	}
 	inst, err := e.cfg.Store.GetInstall(ctx, tenantID)
-	if err != nil || inst == nil {
-		return ""
+	if errors.Is(err, ErrNotFound) || (err == nil && inst == nil) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, err
 	}
 	th, err := e.cfg.Store.GetTheme(ctx, inst.ThemeID)
+	if errors.Is(err, ErrNotFound) {
+		return nil, nil, nil
+	}
 	if err != nil {
-		return ""
+		return nil, nil, err
 	}
 	vars := map[string]string{}
 	for k, v := range th.Defaults.CSSVars {
@@ -287,7 +313,21 @@ func (e *Engine) InstalledStyle(ctx context.Context, tenantID string) template.C
 	for k, v := range inst.CustomCSSVars {
 		vars[k] = v
 	}
-	return StyleCSS(vars, th.Defaults.CSS)
+	return th, vars, nil
+}
+
+// PhotoStyles returns how the workspace's product photos should look: the
+// styles of th (its theme from InstalledTheme, or nil), else those of
+// Config.PhotoStyles. Themes seeded before a package had styles get them
+// from there too.
+func (e *Engine) PhotoStyles(ctx context.Context, tenantID string, th *Theme) []photoprompt.Style {
+	if th != nil && len(th.Defaults.PhotoStyles) > 0 {
+		return th.Defaults.PhotoStyles
+	}
+	if e.cfg.PhotoStyles == nil {
+		return nil
+	}
+	return e.cfg.PhotoStyles(ctx, tenantID, th)
 }
 
 var (

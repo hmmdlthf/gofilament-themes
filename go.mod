@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	github.com/golaravel/gofilament v1.93.0
-	github.com/hmmdlthf/golaravel v1.45.0
+	github.com/hmmdlthf/golaravel v1.45.1-0.20261224003832-e8a7d0e9bb96
 	github.com/lib/pq v1.12.3
 )
 

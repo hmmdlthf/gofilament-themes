@@ -4,6 +4,8 @@ import (
 	"context"
 	"html/template"
 	"io/fs"
+
+	"github.com/hmmdlthf/golaravel/pkg/ai/photoprompt"
 )
 
 // SlotSpec describes one storefront page slot in the host application's contract.
@@ -82,6 +84,9 @@ type Config struct {
 	// storefront theme; hosts apply the theme's default sections there
 	// (when opts.ApplyDefaults) and any other settings.
 	OnInstall func(ctx context.Context, tenantID string, th Theme, opts InstallOptions) error
+	// PhotoStyles are the product photo styles of a workspace whose theme
+	// has none, or that has no theme (th is nil). Optional.
+	PhotoStyles func(ctx context.Context, tenantID string, th *Theme) []photoprompt.Style
 }
 
 // SectionStore reads and writes a workspace's sections for a slot.
