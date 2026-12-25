@@ -36,17 +36,27 @@ type ResourceOptions struct {
 	// SectionsLabel names what "apply the theme's sections" replaces, for
 	// the install form (default "homepage sections").
 	SectionsLabel string
+	// ThumbnailField is the upload field of a theme's picture in My Themes;
+	// default an image upload on the public disk under "themes". The value
+	// is kept in Theme.PreviewImageURL: a stored path or a link.
+	ThumbnailField func(name string) forms.Component
+	// ThumbnailURL turns that value into a link to show; default the public
+	// disk's link for a stored path, and links as they are.
+	ThumbnailURL func(value string) string
 }
 
 // ThemeRow is the panel projection of a theme.
 type ThemeRow struct {
-	ID               int64  `json:"id"`
-	Name             string `json:"name"`
-	Slug             string `json:"slug"`
-	Description      string `json:"description"`
-	Category         string `json:"category"`
-	AuthorName       string `json:"author_name"`
+	ID          int64  `json:"id"`
+	Name        string `json:"name"`
+	Slug        string `json:"slug"`
+	Description string `json:"description"`
+	Category    string `json:"category"`
+	AuthorName  string `json:"author_name"`
+	// PreviewImageURL is the theme's picture as stored, Thumbnail the link
+	// to show it, with its host (the panel may be an app).
 	PreviewImageURL  string `json:"preview_image_url"`
+	Thumbnail        string `json:"thumbnail"`
 	Visibility       string `json:"visibility"`
 	ModerationStatus string `json:"moderation_status"`
 	ActiveVersion    int    `json:"active_version"`
@@ -59,7 +69,9 @@ type ThemeRow struct {
 	// Compatibility summarises a re-check against the current contract
 	// (own themes only).
 	Compatibility string `json:"compatibility"`
-	PreviewURL    string `json:"preview_url"`
+	// State is who sees an own theme and what needs attention, in one line.
+	State      string `json:"state"`
+	PreviewURL string `json:"preview_url"`
 }
 
 func toRow(t themes.Theme) *ThemeRow {
@@ -113,6 +125,58 @@ func str(v any) string {
 	return strings.TrimSpace(fmt.Sprint(v))
 }
 
+// thumbnail is the link to show a theme's picture ("" when it has none).
+func (o ResourceOptions) thumbnail(value, origin string) string {
+	link := ""
+	if o.ThumbnailURL != nil {
+		link = o.ThumbnailURL(value)
+	} else {
+		link = publicURL("public", value)
+	}
+	if strings.HasPrefix(link, "/") && !strings.HasPrefix(link, "//") {
+		link = strings.TrimSuffix(origin, "/") + link
+	}
+	return link
+}
+
+// thumbnailField is the upload field of the theme's picture.
+func (o ResourceOptions) thumbnailField() forms.Component {
+	if o.ThumbnailField != nil {
+		return o.ThumbnailField("preview_image_url")
+	}
+	// a copy of the theme shows the same file, so a replaced one is kept
+	return forms.ImageUpload("preview_image_url").Label("Thumbnail").Directory("themes").KeepReplacedFiles().
+		AcceptedFileTypes("image/png", "image/jpeg", "image/webp")
+}
+
+// state sums up an own theme for its card: who sees it, and what needs
+// attention.
+func (r *ThemeRow) state() string {
+	var parts []string
+	switch themes.Visibility(r.Visibility) {
+	case themes.VisibilityPublic:
+		switch themes.ModerationStatus(r.ModerationStatus) {
+		case themes.ModerationApproved:
+			parts = append(parts, "Public")
+		case themes.ModerationRejected:
+			parts = append(parts, "Public, not approved")
+		default:
+			parts = append(parts, "Public after review")
+		}
+	case themes.VisibilityPartner:
+		parts = append(parts, "Partner")
+	default:
+		parts = append(parts, "Private")
+	}
+	if r.ActiveVersion == 0 {
+		parts = append(parts, "not published yet")
+	}
+	if strings.Contains(r.Compatibility, "slot(s)") {
+		parts = append(parts, r.Compatibility)
+	}
+	return strings.Join(parts, " · ")
+}
+
 // decorate marks the installed theme, signs a preview link per row and, for
 // own themes, re-checks them against the current contract.
 func (o ResourceOptions) decorate(ctx *filament.Context, rows []*ThemeRow, checkCompat bool) {
@@ -129,6 +193,7 @@ func (o ResourceOptions) decorate(ctx *filament.Context, rows []*ThemeRow, check
 	}
 	base := o.base(ctx)
 	for _, r := range rows {
+		r.Thumbnail = o.thumbnail(r.PreviewImageURL, base)
 		r.Installed = installed > 0 && r.ID == installed
 		if tid != "" {
 			r.PreviewURL = themes.SignPreviewURL(base+"/", r.ID, tid, 30*time.Minute, o.Engine.PreviewSecret())
@@ -137,6 +202,7 @@ func (o ResourceOptions) decorate(ctx *filament.Context, rows []*ThemeRow, check
 			if chk, err := o.Engine.CheckTheme(goCtx, r.ID, 0); err == nil {
 				r.Compatibility = chk.Summary()
 			}
+			r.State = r.state()
 		}
 	}
 }
@@ -144,7 +210,7 @@ func (o ResourceOptions) decorate(ctx *filament.Context, rows []*ThemeRow, check
 func installedColumn() tables.ColumnRenderer[*ThemeRow] {
 	return tables.BadgeColumn[*ThemeRow]("installed").Label("Storefront").
 		Colors(map[string]string{"true": "success", "false": "gray"}).
-		Labels(map[string]string{"true": "In use", "false": "—"})
+		Labels(map[string]string{"true": "In use", "false": "Not in use"})
 }
 
 // rowActions: preview on the live store, use it (optionally with its
@@ -222,12 +288,14 @@ func (o ResourceOptions) rowActions(gallery bool) []*tables.TableAction[*ThemeRo
 
 func parseID(id string) (int64, error) { return strconv.ParseInt(id, 10, 64) }
 
-// MyThemes lists, creates, edits and deletes the workspace's own themes.
+// MyThemes lists (as image cards), creates, edits and deletes the workspace's
+// own themes.
 func MyThemes(o ResourceOptions) *filament.BaseResource[*ThemeRow] {
 	res := filament.NewResource[*ThemeRow]("themes")
 	res.ModelName("Theme").PluralModelName("My Themes").
 		NavigationGroup(o.Group).NavigationSort(o.SortBase).NavigationIcon("sparkles").
-		Pagination(25).PerPageOptions(10, 25, 50)
+		Pagination(24).PerPageOptions(12, 24, 48)
+	res.ContentGrid(260)
 	res.RecordID(func(r *ThemeRow) string { return strconv.FormatInt(r.ID, 10) })
 	res.CanViewAny(func(ctx *filament.Context) bool { return o.can(ctx, "view") }).
 		CanView(func(ctx *filament.Context, _ *ThemeRow) bool { return o.can(ctx, "view") }).
@@ -249,18 +317,17 @@ func MyThemes(o ResourceOptions) *filament.BaseResource[*ThemeRow] {
 					).Default(string(themes.VisibilityPrivate)).Required(),
 				),
 				forms.Textarea("description").Label("Description").Rows(2),
+				o.thumbnailField(),
 			),
 		)
 	})
 
 	res.Table(func(t *tables.Table[*ThemeRow]) *tables.Table[*ThemeRow] {
 		return t.Columns(
+			tables.ImageColumn[*ThemeRow]("thumbnail").Label("Preview"),
 			tables.TextColumn[*ThemeRow]("name").Label("Name").Sortable(),
-			tables.TextColumn[*ThemeRow]("visibility").Label("Visibility"),
-			tables.TextColumn[*ThemeRow]("moderation_status").Label("Status"),
-			tables.TextColumn[*ThemeRow]("active_version").Label("Active v"),
 			installedColumn(),
-			tables.TextColumn[*ThemeRow]("compatibility").Label("Compatibility"),
+			tables.TextColumn[*ThemeRow]("state").Label("Status"),
 		).Actions(append(o.rowActions(false), tables.EditAction[*ThemeRow](), tables.DeleteAction[*ThemeRow]())...)
 	})
 
@@ -311,6 +378,7 @@ func MyThemes(o ResourceOptions) *filament.BaseResource[*ThemeRow] {
 		_, err := o.Engine.Store().CreateTheme(ctx.GoContext(), themes.Theme{
 			OwnerTenantID: ownerT, OwnerPartnerID: ownerP, AuthorName: author,
 			Name: str(data["name"]), Slug: str(data["slug"]), Description: str(data["description"]),
+			PreviewImageURL: str(data["preview_image_url"]),
 			ContractVersion: o.Engine.Contract().Version, Visibility: vis, ModerationStatus: themes.ModerationDraft,
 			IsPaidPrivate: vis != themes.VisibilityPublic, DraftVersion: 1,
 		})
@@ -333,6 +401,9 @@ func MyThemes(o ResourceOptions) *filament.BaseResource[*ThemeRow] {
 		}
 		if v, ok := data["description"].(string); ok {
 			th.Description = v
+		}
+		if v, ok := data["preview_image_url"]; ok {
+			th.PreviewImageURL = str(v)
 		}
 		if v := str(data["visibility"]); v != "" {
 			vis := themes.Visibility(v)
@@ -374,7 +445,7 @@ func ThemeGallery(o ResourceOptions) *filament.BaseResource[*ThemeRow] {
 
 	res.Table(func(t *tables.Table[*ThemeRow]) *tables.Table[*ThemeRow] {
 		return t.Columns(
-			tables.ImageColumn[*ThemeRow]("preview_image_url").Label("Preview"),
+			tables.ImageColumn[*ThemeRow]("thumbnail").Label("Preview"),
 			tables.TextColumn[*ThemeRow]("name").Label("Theme").Sortable(),
 			tables.TextColumn[*ThemeRow]("category").Label("For"),
 			installedColumn(),
@@ -420,7 +491,8 @@ func ThemeModeration(eng *themes.Engine, group string, sort int) *filament.BaseR
 	res := filament.NewResource[*ThemeRow]("theme-moderation")
 	res.ModelName("Theme Review").PluralModelName("Theme Moderation").
 		NavigationGroup(group).NavigationSort(sort).NavigationIcon("shield-check").
-		Pagination(25)
+		Pagination(24).PerPageOptions(12, 24, 48)
+	res.ContentGrid(260)
 	res.RecordID(func(r *ThemeRow) string { return strconv.FormatInt(r.ID, 10) })
 	ready := func() bool { return eng != nil && eng.Store() != nil }
 	res.CanViewAny(func(*filament.Context) bool { return ready() }).
@@ -441,6 +513,7 @@ func ThemeModeration(eng *themes.Engine, group string, sort int) *filament.BaseR
 	})
 	res.Table(func(t *tables.Table[*ThemeRow]) *tables.Table[*ThemeRow] {
 		return t.Columns(
+			tables.ImageColumn[*ThemeRow]("thumbnail").Label("Preview"),
 			tables.TextColumn[*ThemeRow]("name").Label("Theme"),
 			tables.TextColumn[*ThemeRow]("author_name").Label("Author"),
 			tables.TextColumn[*ThemeRow]("moderation_status").Label("Status"),
@@ -453,9 +526,12 @@ func ThemeModeration(eng *themes.Engine, group string, sort int) *filament.BaseR
 		if err != nil {
 			return nil, 0, err
 		}
+		var o ResourceOptions
 		rows := make([]*ThemeRow, 0, len(list))
 		for _, item := range list {
-			rows = append(rows, toRow(item))
+			row := toRow(item)
+			row.Thumbnail = o.thumbnail(row.PreviewImageURL, o.base(ctx))
+			rows = append(rows, row)
 		}
 		return rows, total, nil
 	})
