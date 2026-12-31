@@ -91,7 +91,7 @@ func TestThemeToolsAuthoringLoop(t *testing.T) {
 	for _, tl := range rpc(t, srv, "t1", "tools/list", nil).Result.Tools {
 		names = append(names, tl.Name)
 	}
-	if strings.Join(names, ",") != "themes_list,themes_create,themes_upsert_slot,themes_preview_url,themes_publish,themes_install,themes_uninstall" {
+	if strings.Join(names, ",") != "themes_list,themes_create,themes_upsert_slot,themes_save_style,themes_preview_url,themes_publish,themes_install,themes_uninstall" {
 		t.Fatalf("tools: %v", names)
 	}
 	if res := rpc(t, srv, "t1", "resources/read", map[string]any{"uri": "themes://brand"}); !strings.Contains(res.Result.Contents[0].Text, "Store t1") {
@@ -151,3 +151,55 @@ func TestThemeToolsHiddenWithoutWorkspaceOrAddOn(t *testing.T) {
 }
 
 func jsonID(id int64) string { b, _ := json.Marshal(id); return string(b) }
+
+func TestSaveThemeStyle(t *testing.T) {
+	ctx := context.Background()
+	st := newMCPMemStore()
+	srv := newThemeConnector(t, st, true)
+	owner := "t1"
+	th, err := st.CreateTheme(ctx, themes.Theme{OwnerTenantID: &owner, Name: "Own", ActiveVersion: 1, DraftVersion: 1,
+		Defaults: themes.ThemeDefaults{CSSVars: map[string]string{"--accent": "#111111"}, PhotoStyles: nil}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	save := func(tenant string, args map[string]any) out {
+		args["theme_id"] = th.ID
+		return call(t, srv, tenant, "themes_save_style", args)
+	}
+	if o := save("t2", map[string]any{"css": "a{}"}); !o.Result.IsError || !strings.Contains(o.text(), "another store") {
+		t.Fatalf("other tenant: %s", o.text())
+	}
+	for _, bad := range []map[string]any{
+		{},
+		{"css": "@import url(https://x.test/a.css);"},
+		{"css": "a{}</style>"},
+		{"css": strings.Repeat("a", themes.MaxThemeCSS+1)},
+		{"css_vars": map[string]any{"accent": "#fff"}},
+		{"css_vars": map[string]any{"--accent": "red;}"}},
+	} {
+		if o := save("t1", bad); !o.Result.IsError {
+			t.Fatalf("accepted %v: %.200s", bad, o.text())
+		}
+	}
+	if o := save("t1", map[string]any{"css_vars": map[string]any{"--accent": "#222222"}}); o.Result.IsError || !strings.Contains(o.text(), `"live":false`) {
+		t.Fatalf("not installed: %s", o.text())
+	}
+
+	// Installed: the copy Install made follows the theme, what the
+	// workspace chose itself stays.
+	eng := themes.NewEngine(themes.Config{Store: st})
+	if err := st.SetInstall(ctx, themes.ThemeInstall{TenantID: "t1", ThemeID: th.ID, PinnedVersion: 1,
+		CustomCSSVars: map[string]string{"--accent": "#222222", "--radius": "3px"}}); err != nil {
+		t.Fatal(err)
+	}
+	css := "@font-face{font-family:X;src:url(https://fonts.test/x.woff2)}"
+	if o := save("t1", map[string]any{"css_vars": map[string]any{"--accent": "#40108f", "--radius": "14px"}, "css": css}); o.Result.IsError || !strings.Contains(o.text(), `"live":true`) {
+		t.Fatalf("installed: %s", o.text())
+	}
+	got := string(eng.InstalledStyle(ctx, "t1"))
+	for _, want := range []string{"--accent:#40108f", "--radius:3px", css} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("style %q has no %s", got, want)
+		}
+	}
+}

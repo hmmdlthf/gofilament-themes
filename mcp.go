@@ -38,6 +38,7 @@ type mcpProvider struct{ o MCPOptions }
 //	themes_list         read   the workspace's themes, or the public library
 //	themes_create       write  a new draft theme (or a fork)
 //	themes_upsert_slot  write  save and validate one slot of a draft
+//	themes_save_style   write  a theme's CSS variables and extra CSS
 //	themes_preview_url  read   a signed preview link
 //	themes_publish      write  publish the draft; activate makes it live (destructive)
 //
@@ -263,6 +264,55 @@ func (p *mcpProvider) MCPTools() []mcp.Tool {
 				res := mcp.JSON(out)
 				res.IsError = !val.Passed
 				return res, nil
+			},
+		},
+		{
+			Name: "themes_save_style", Title: "Save theme style",
+			Description: "Give one of this store's own themes its colours, fonts and extra CSS for the default pages (shop, product, cart, policies), without replacing their templates. " +
+				"Replaces the theme's whole style: send every variable and all the CSS. Style is not versioned: if the theme is in use, the live store changes at once; " +
+				"to try it first, save it on another theme and open themes_preview_url. Load fonts with @font-face (no @import).",
+			Annotations: mcp.Annotations{Idempotent: true},
+			Input: mcp.Object(map[string]mcp.Schema{
+				"theme_id": themeID,
+				"css_vars": {"type": "object", "description": "CSS variables for :root by name, e.g. {\"--accent\": \"#0f766e\"}", "additionalProperties": map[string]any{"type": "string"}},
+				"css":      mcp.String("Extra stylesheet text, after the store's own; dark mode and media queries go here"),
+			}, "theme_id"),
+			Allow:   p.allow,
+			Summary: func(a mcp.Args) string { return "Replace the style of theme " + a.String("theme_id") },
+			Handle: func(ctx context.Context, c *mcp.Caller, a mcp.Args) (mcp.Result, error) {
+				tid, _, _ := p.scope(ctx, c)
+				id, _ := a.Int64("theme_id")
+				th, err := p.o.Engine.Store().GetTheme(ctx, id)
+				if err != nil {
+					return mcp.Error(fmt.Sprintf("theme %d not found", id)), nil
+				}
+				if th.OwnerTenantID == nil || *th.OwnerTenantID != tid {
+					return mcp.Error(fmt.Sprintf("theme %d belongs to another store", id), "create your own with themes_create, or fork it"), nil
+				}
+				var in struct {
+					Vars map[string]string `json:"css_vars"`
+					CSS  string            `json:"css"`
+				}
+				if err := a.Decode(&in); err != nil {
+					return mcp.Error("css_vars must be an object of text values and css must be text: " + err.Error()), nil
+				}
+				if in.Vars == nil && in.CSS == "" {
+					return mcp.Error("send css_vars, css or both", "css_vars {} clears the style"), nil
+				}
+				if errs := CheckStyle(in.Vars, in.CSS); len(errs) > 0 {
+					res := mcp.JSON(map[string]any{"saved": false, "errors": errs})
+					res.IsError = true
+					return res, nil
+				}
+				_, live, err := p.o.Engine.SaveStyle(ctx, tid, id, in.Vars, in.CSS)
+				if err != nil {
+					return mcp.Result{}, fmt.Errorf("saving the style failed: %w", err)
+				}
+				next := "check it with themes_preview_url"
+				if live {
+					next = "the live store shows it now"
+				}
+				return mcp.JSON(map[string]any{"saved": true, "theme_id": id, "live": live, "next": next}), nil
 			},
 		},
 		{
