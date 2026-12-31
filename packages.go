@@ -335,6 +335,74 @@ var (
 	reCSSBad     = regexp.MustCompile(`(?i)</style|<script|expression\s*\(|javascript:|@import|behavior\s*:`)
 )
 
+// MaxThemeCSS is the most extra CSS a theme may carry, in bytes.
+const MaxThemeCSS = 64 << 10
+
+// CheckStyle returns what StyleCSS would leave out of vars and css, in
+// words for whoever wrote them (nil when everything is used).
+func CheckStyle(vars map[string]string, css string) []string {
+	var errs []string
+	keys := make([]string, 0, len(vars))
+	for k := range vars {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if !reCSSVarName.MatchString(k) {
+			errs = append(errs, fmt.Sprintf("css_vars: %q is not a variable name such as --accent", k))
+		} else if v := strings.TrimSpace(vars[k]); v == "" || badCSSVar(v) {
+			errs = append(errs, fmt.Sprintf("css_vars: %s needs a plain value, without { } ; < > or \\", k))
+		}
+	}
+	if len(css) > MaxThemeCSS {
+		errs = append(errs, fmt.Sprintf("css is %d bytes; the most is %d", len(css), MaxThemeCSS))
+	}
+	if badCSS(css) {
+		errs = append(errs, "css must not contain < or @import, expression(), javascript: or behavior:; load fonts with @font-face")
+	}
+	return errs
+}
+
+func badCSSVar(v string) bool { return strings.ContainsAny(v, "{};<>\\") || reCSSBad.MatchString(v) }
+
+func badCSS(css string) bool { return strings.Contains(css, "<") || reCSSBad.MatchString(css) }
+
+// SaveStyle replaces a theme's own CSS variables and extra CSS. They are
+// not versioned: where the theme is installed they show at once, also over
+// the copies Install made of the old variables (values a workspace set
+// itself stay). Check them with CheckStyle first.
+func (e *Engine) SaveStyle(ctx context.Context, tenantID string, themeID int64, vars map[string]string, css string) (th *Theme, live bool, err error) {
+	cur, err := e.cfg.Store.GetTheme(ctx, themeID)
+	if err != nil {
+		return nil, false, err
+	}
+	next, old := *cur, cur.Defaults.CSSVars
+	next.Defaults.CSSVars, next.Defaults.CSS = vars, strings.TrimSpace(css)
+	if th, err = e.cfg.Store.UpdateTheme(ctx, next); err != nil {
+		return nil, false, err
+	}
+	e.InvalidateTheme(themeID)
+	inst, err := e.cfg.Store.GetInstall(ctx, tenantID)
+	if errors.Is(err, ErrNotFound) || (err == nil && (inst == nil || inst.ThemeID != themeID)) {
+		return th, false, nil
+	}
+	if err != nil {
+		return th, false, err
+	}
+	kept := map[string]string{}
+	for k, v := range inst.CustomCSSVars {
+		if old[k] != v {
+			kept[k] = v
+		}
+	}
+	if len(kept) == len(inst.CustomCSSVars) {
+		return th, true, nil
+	}
+	upd := *inst
+	upd.CustomCSSVars = kept
+	return th, true, e.cfg.Store.SetInstall(ctx, upd)
+}
+
 // StyleCSS builds a stylesheet body from custom properties (written on
 // :root) and extra CSS. Variable names must look like --name; values and
 // CSS that could break out of <style> or load code are dropped.
@@ -349,14 +417,14 @@ func StyleCSS(vars map[string]string, css string) template.CSS {
 		b.WriteString(":root{")
 		for _, k := range keys {
 			v := strings.TrimSpace(vars[k])
-			if !reCSSVarName.MatchString(k) || v == "" || strings.ContainsAny(v, "{};<>\\") || reCSSBad.MatchString(v) {
+			if !reCSSVarName.MatchString(k) || v == "" || badCSSVar(v) {
 				continue
 			}
 			b.WriteString(k + ":" + v + ";")
 		}
 		b.WriteString("}")
 	}
-	if css = strings.TrimSpace(css); css != "" && !reCSSBad.MatchString(css) && !strings.Contains(css, "<") {
+	if css = strings.TrimSpace(css); css != "" && !badCSS(css) {
 		b.WriteString("\n" + css)
 	}
 	return template.CSS(b.String()) //nolint:gosec // sanitised above
